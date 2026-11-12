@@ -286,6 +286,7 @@ func (s *uiState) buildOperationsPage() fyne.CanvasObject {
 			cancel.OnTapped = func() { s.cancelTransfer(id) }
 			running := task.status == "Выполняется" || task.status == "Отмена…"
 			if running {
+				controls.Show()
 				if task.cancel != nil && task.status == "Выполняется" {
 					cancel.Show()
 					cancel.Enable()
@@ -304,6 +305,7 @@ func (s *uiState) buildOperationsPage() fyne.CanvasObject {
 					activity.Start()
 				}
 			} else {
+				controls.Hide()
 				cancel.Hide()
 				cancel.Disable()
 				activity.Stop()
@@ -619,11 +621,12 @@ func (s *uiState) finishAction(title string, err error, after func(), historyInd
 	}
 	s.history[historyIndex].status = status
 	if transferIndex >= 0 {
-		s.transfers[transferIndex].status = status
-		if s.transfers[transferIndex].cancel != nil {
-			s.transfers[transferIndex].cancel()
-			s.transfers[transferIndex].cancel = nil
+		transfer := s.transfers[transferIndex]
+		s.history[historyIndex].fileName = transfer.fileName
+		if transfer.cancel != nil {
+			transfer.cancel()
 		}
+		s.transfers = append(s.transfers[:transferIndex], s.transfers[transferIndex+1:]...)
 	}
 	s.refreshOperationLists()
 	if err != nil {
