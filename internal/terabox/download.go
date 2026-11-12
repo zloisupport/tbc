@@ -26,6 +26,7 @@ import (
 type DownloadOptions struct {
 	DownloadChunkSize int64
 	MaxConcurrency    int64
+	MaxParallelFiles  int
 	OnProgress        func(DownloadProgress)
 }
 
@@ -664,7 +665,11 @@ func (c *Client) Download(ctx context.Context, downloadFiles []DownloadFile, rec
 		failed    []string
 	)
 
-	sem := make(chan struct{}, downloadParallelFiles)
+	maxParallelFiles := opts.MaxParallelFiles
+	if maxParallelFiles <= 0 {
+		maxParallelFiles = downloadParallelFiles
+	}
+	sem := make(chan struct{}, maxParallelFiles)
 	for downloadFile := range recvChan {
 		downloadFile := downloadFile
 		sem <- struct{}{}

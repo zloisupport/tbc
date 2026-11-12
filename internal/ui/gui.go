@@ -35,18 +35,21 @@ var (
 )
 
 type uiState struct {
-	app         fyne.App
-	window      fyne.Window
-	client      *terabox.Client
-	downloadDir string
-	items       []*terabox.Item
-	selected    *terabox.Item
-	back        []string
-	forward     []string
-	history     []operation
-	transfers   []operation
-	busy        bool
-	searching   bool
+	app             fyne.App
+	window          fyne.Window
+	client          *terabox.Client
+	downloadDir     string
+	items           []*terabox.Item
+	selected        *terabox.Item
+	back            []string
+	forward         []string
+	history         []operation
+	transfers       []operation
+	downloadQueue   []downloadJob
+	nextTransferID  int
+	downloadRunning bool
+	busy            bool
+	searching       bool
 
 	list           *widget.List
 	pathButton     *widget.Button
@@ -70,6 +73,7 @@ type uiState struct {
 }
 
 type operation struct {
+	id           int
 	started      time.Time
 	title        string
 	fileName     string
@@ -78,6 +82,15 @@ type operation struct {
 	hasPercent   bool
 	cancel       context.CancelFunc
 	historyIndex int
+}
+
+type downloadJob struct {
+	id          int
+	ctx         context.Context
+	remotePath  string
+	fileName    string
+	destination string
+	cancel      context.CancelFunc
 }
 
 type fileRow struct {
@@ -285,8 +298,10 @@ func (s *uiState) buildOperationsPage() fyne.CanvasObject {
 			cancel := controls.Objects[1].(*widget.Button)
 			cancel.OnTapped = func() { s.cancelTransfer(id) }
 			running := task.status == "Выполняется" || task.status == "Отмена…"
+			waiting := task.status == "Ожидает"
 			if running {
 				controls.Show()
+				bars.Show()
 				if task.cancel != nil && task.status == "Выполняется" {
 					cancel.Show()
 					cancel.Enable()
@@ -304,6 +319,14 @@ func (s *uiState) buildOperationsPage() fyne.CanvasObject {
 					activity.Show()
 					activity.Start()
 				}
+			} else if waiting {
+				controls.Show()
+				bars.Hide()
+				activity.Stop()
+				activity.Hide()
+				progress.Hide()
+				cancel.Show()
+				cancel.Enable()
 			} else {
 				controls.Hide()
 				cancel.Hide()
@@ -382,12 +405,38 @@ func (s *uiState) refreshOperationLists() {
 	}
 }
 
+func (s *uiState) transferIndex(id int) int {
+	for i := range s.transfers {
+		if s.transfers[i].id == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func (s *uiState) removeDownloadJob(id int) {
+	for i := range s.downloadQueue {
+		if s.downloadQueue[i].id == id {
+			s.downloadQueue = append(s.downloadQueue[:i], s.downloadQueue[i+1:]...)
+			return
+		}
+	}
+}
+
 func (s *uiState) cancelTransfer(taskID widget.ListItemID) {
 	if int(taskID) < 0 || int(taskID) >= len(s.transfers) {
 		return
 	}
 	task := &s.transfers[taskID]
-	if task.status != "Выполняется" || task.cancel == nil {
+	if task.cancel == nil || (task.status != "Выполняется" && task.status != "Ожидает") {
+		return
+	}
+	if task.status == "Ожидает" {
+		task.cancel()
+		s.history[task.historyIndex].status = "Отменено"
+		s.removeDownloadJob(task.id)
+		s.transfers = append(s.transfers[:taskID], s.transfers[taskID+1:]...)
+		s.refreshOperationLists()
 		return
 	}
 	task.status = "Отмена…"
@@ -398,10 +447,11 @@ func (s *uiState) cancelTransfer(taskID widget.ListItemID) {
 
 func (s *uiState) updateDownloadProgress(taskID int, progress terabox.DownloadProgress) {
 	fyne.Do(func() {
-		if taskID < 0 || taskID >= len(s.transfers) {
+		transferIndex := s.transferIndex(taskID)
+		if transferIndex < 0 {
 			return
 		}
-		task := &s.transfers[taskID]
+		task := &s.transfers[transferIndex]
 		fileName := path.Base(progress.RemotePath)
 		if progress.Finished && progress.RemotePath != "" {
 			status := "Завершено"
@@ -585,12 +635,14 @@ func (s *uiState) runTrackedAction(title, fileName string, cancel context.Cancel
 	historyIndex := len(s.history) - 1
 	op.historyIndex = historyIndex
 	s.history[historyIndex] = op
-	transferIndex := -1
+	transferID := -1
 	var progress *dialog.ProgressInfiniteDialog
 	if transfer {
+		s.nextTransferID++
+		op.id = s.nextTransferID
 		op.historyIndex = historyIndex
 		s.transfers = append(s.transfers, op)
-		transferIndex = len(s.transfers) - 1
+		transferID = op.id
 		s.showOperations()
 		s.operationsTabs.SelectIndex(0)
 	} else {
@@ -599,17 +651,103 @@ func (s *uiState) runTrackedAction(title, fileName string, cancel context.Cancel
 	}
 	s.refreshOperationLists()
 	go func() {
-		err := action(transferIndex)
+		err := action(transferID)
 		fyne.Do(func() {
 			if progress != nil {
 				progress.Hide()
 			}
-			s.finishAction(title, err, after, historyIndex, transferIndex)
+			s.finishAction(title, err, after, historyIndex, transferID)
 		})
 	}()
 }
 
-func (s *uiState) finishAction(title string, err error, after func(), historyIndex, transferIndex int) {
+func (s *uiState) enqueueDownload(item *terabox.Item, destination string) {
+	for _, job := range s.downloadQueue {
+		if job.remotePath == item.Path {
+			dialog.ShowInformation("Уже в списке", "Этот файл уже ожидает скачивания или скачивается.", s.window)
+			return
+		}
+	}
+	s.nextTransferID++
+	id := s.nextTransferID
+	ctx, cancel := context.WithCancel(context.Background())
+	op := operation{
+		id: id, started: time.Now(), title: "Скачивание", fileName: item.Name,
+		status: "Ожидает", cancel: cancel, historyIndex: len(s.history),
+	}
+	s.history = append(s.history, op)
+	s.transfers = append(s.transfers, op)
+	s.downloadQueue = append(s.downloadQueue, downloadJob{
+		id: id, ctx: ctx, remotePath: item.Path, fileName: item.Name,
+		destination: destination, cancel: cancel,
+	})
+	s.showOperations()
+	s.operationsTabs.SelectIndex(0)
+	s.refreshOperationLists()
+	s.startNextDownload()
+}
+
+func (s *uiState) startNextDownload() {
+	if s.busy || s.downloadRunning || len(s.downloadQueue) == 0 {
+		return
+	}
+	job := s.downloadQueue[0]
+	idx := s.transferIndex(job.id)
+	if idx < 0 {
+		s.removeDownloadJob(job.id)
+		s.startNextDownload()
+		return
+	}
+	s.downloadRunning = true
+	s.busy = true
+	s.transfers[idx].status = "Выполняется"
+	s.history[s.transfers[idx].historyIndex].status = "Выполняется"
+	s.status.SetText("Скачивание: " + job.fileName + "…")
+	s.refreshOperationLists()
+	go func() {
+		err := runner.Download(job.ctx, s.client, []string{job.remotePath}, job.destination,
+			&terabox.DownloadOptions{
+				DownloadChunkSize: 50 << 20,
+				MaxConcurrency:    5,
+				MaxParallelFiles:  1,
+				OnProgress: func(progress terabox.DownloadProgress) {
+					s.updateDownloadProgress(job.id, progress)
+				},
+			})
+		fyne.Do(func() { s.finishDownload(job, err) })
+	}()
+}
+
+func (s *uiState) finishDownload(job downloadJob, err error) {
+	s.busy = false
+	s.downloadRunning = false
+	status := "Готово"
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			status = "Отменено"
+		} else {
+			status = "Ошибка: " + err.Error()
+		}
+	}
+	if idx := s.transferIndex(job.id); idx >= 0 {
+		task := s.transfers[idx]
+		s.history[task.historyIndex].status = status
+		s.history[task.historyIndex].fileName = task.fileName
+		s.transfers = append(s.transfers[:idx], s.transfers[idx+1:]...)
+	}
+	job.cancel()
+	s.removeDownloadJob(job.id)
+	s.refreshOperationLists()
+	if err != nil && !errors.Is(err, context.Canceled) {
+		dialog.ShowError(err, s.window)
+		s.status.SetText(status)
+	} else {
+		s.status.SetText("Скачивание — " + status)
+	}
+	s.startNextDownload()
+}
+
+func (s *uiState) finishAction(title string, err error, after func(), historyIndex, transferID int) {
 	s.busy = false
 	status := "Готово"
 	if err != nil {
@@ -620,15 +758,19 @@ func (s *uiState) finishAction(title string, err error, after func(), historyInd
 		}
 	}
 	s.history[historyIndex].status = status
-	if transferIndex >= 0 {
-		transfer := s.transfers[transferIndex]
-		s.history[historyIndex].fileName = transfer.fileName
-		if transfer.cancel != nil {
-			transfer.cancel()
+	if transferID >= 0 {
+		transferIndex := s.transferIndex(transferID)
+		if transferIndex >= 0 {
+			transfer := s.transfers[transferIndex]
+			s.history[historyIndex].fileName = transfer.fileName
+			if transfer.cancel != nil {
+				transfer.cancel()
+			}
+			s.transfers = append(s.transfers[:transferIndex], s.transfers[transferIndex+1:]...)
 		}
-		s.transfers = append(s.transfers[:transferIndex], s.transfers[transferIndex+1:]...)
 	}
 	s.refreshOperationLists()
+	s.startNextDownload()
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			dialog.ShowError(err, s.window)
@@ -704,7 +846,7 @@ func (s *uiState) goForward() {
 }
 
 func (s *uiState) makeDirectory() {
-	dialog.NewEntryDialog("Новая папка", "Имя папки", func(name string) {
+	d := dialog.NewEntryDialog("Новая папка", "Имя папки", func(name string) {
 		name = strings.TrimSpace(name)
 		if name == "" {
 			return
@@ -719,7 +861,10 @@ func (s *uiState) makeDirectory() {
 			}
 			return nil
 		}, s.refresh)
-	}, s.window).Show()
+	}, s.window)
+
+	d.Resize(fyne.NewSize(400, 150))
+	d.Show()
 }
 
 func (s *uiState) upload() {
@@ -758,17 +903,7 @@ func (s *uiState) download() {
 		}
 		destination := localPath(folder)
 		s.downloadDir = destination
-		ctx, cancel := context.WithCancel(context.Background())
-		s.runTransfer("Скачивание", item.Name, cancel, func(taskID int) error {
-			return runner.Download(ctx, s.client, []string{item.Path}, destination,
-				&terabox.DownloadOptions{
-					DownloadChunkSize: 50 << 20,
-					MaxConcurrency:    5,
-					OnProgress: func(progress terabox.DownloadProgress) {
-						s.updateDownloadProgress(taskID, progress)
-					},
-				})
-		}, nil)
+		s.enqueueDownload(item, destination)
 	}, s.window)
 	if s.downloadDir != "" {
 		if location, err := storage.ListerForURI(storage.NewFileURI(s.downloadDir)); err == nil {
@@ -821,7 +956,7 @@ func (s *uiState) renameSelected() {
 		return
 	}
 	item := s.selected
-	dialog.NewEntryDialog("Переименовать", "Новое имя", func(name string) {
+	d := dialog.NewEntryDialog("Переименовать", "Новое имя", func(name string) {
 		name = strings.TrimSpace(name)
 		if name == "" || name == item.Name {
 			return
@@ -837,7 +972,10 @@ func (s *uiState) renameSelected() {
 			}
 			return nil
 		}, s.refresh)
-	}, s.window).Show()
+	}, s.window)
+
+	d.Resize(fyne.NewSize(400, 150))
+	d.Show()
 }
 
 func (s *uiState) deleteSelected() {
