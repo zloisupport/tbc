@@ -38,6 +38,9 @@ func Upload(
 			parent := filepath.Dir(root)
 
 			err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				if err != nil {
 					return err
 				}
@@ -70,7 +73,10 @@ func Upload(
 	}
 
 	if len(upFiles) == 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return fmt.Errorf("No files found to upload.")
 	}
-	return client.Upload(upFiles, opts)
+	return client.UploadContext(ctx, upFiles, opts)
 }

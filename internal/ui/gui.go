@@ -920,8 +920,9 @@ func (s *uiState) openUploadFolderPicker() {
 func (s *uiState) startUpload(localPath string) {
 	destination := s.client.GetCwd()
 	name := filepath.Base(filepath.Clean(localPath))
-	s.runTransfer("Загрузка", name, nil, func(taskID int) error {
-		return runner.Upload(context.Background(), s.client, []string{localPath}, destination,
+	ctx, cancel := context.WithCancel(context.Background())
+	s.runTransfer("Загрузка", name, cancel, func(taskID int) error {
+		return runner.Upload(ctx, s.client, []string{localPath}, destination,
 			&terabox.UploadOptions{
 				MaxConcurrency: 5,
 				OnProgress: func(progress terabox.DownloadProgress) {

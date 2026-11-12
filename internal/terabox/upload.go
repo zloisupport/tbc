@@ -86,7 +86,7 @@ type uploadResult struct {
 	Error    error
 }
 
-func (c *Client) preCreate(localPath, destination string) (*preCreateResult, error) {
+func (c *Client) preCreate(ctx context.Context, localPath, destination string) (*preCreateResult, error) {
 	// obtain file info
 	fileInfo, err := os.Stat(localPath)
 	if err != nil {
@@ -132,6 +132,7 @@ func (c *Client) preCreate(localPath, destination string) (*preCreateResult, err
 	blockListJSONstr := string(blockListJSON)
 
 	body, err := util.GetResponse(c.client.R().
+		SetContext(ctx).
 		SetQueryParams(map[string]string{
 			"app_id":  appId,
 			"jsToken": c.jsToken,
@@ -361,7 +362,7 @@ func (c *Client) uploadChunk(ctx context.Context, uploadInfo *uploadInfo) {
 	})
 }
 
-func (c *Client) uploadComplete(uploadId, destPath string, fileSize int64, blockHashes *[]string) error {
+func (c *Client) uploadComplete(ctx context.Context, uploadId, destPath string, fileSize int64, blockHashes *[]string) error {
 	blockListJSON, err := json.Marshal(*blockHashes)
 	if err != nil {
 		return fmt.Errorf("error marshaling block list: %v", err)
@@ -369,6 +370,7 @@ func (c *Client) uploadComplete(uploadId, destPath string, fileSize int64, block
 	blockListJSONstr := string(blockListJSON)
 
 	body, err := util.GetResponse(c.client.R().
+		SetContext(ctx).
 		SetQueryParams(map[string]string{
 			"isdir":    "0",
 			"rtype":    "1",
@@ -403,11 +405,16 @@ type UploadFile struct {
 }
 
 func (c *Client) Upload(uploadFiles []UploadFile, opts *UploadOptions) error {
+	return c.UploadContext(context.Background(), uploadFiles, opts)
+}
+
+// UploadContext uploads files and cancels in-flight chunk requests when ctx is canceled.
+func (c *Client) UploadContext(parent context.Context, uploadFiles []UploadFile, opts *UploadOptions) error {
 	if len(uploadFiles) == 0 {
 		return fmt.Errorf("No files found to upload.\n")
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 
 	// Same progress block as downloads: one line per active file plus a
@@ -471,8 +478,11 @@ func (c *Client) Upload(uploadFiles []UploadFile, opts *UploadOptions) error {
 	}
 
 	for _, uploadFile := range uploadFiles {
+		if err := ctx.Err(); err != nil {
+			return finish(err)
+		}
 		destPath := util.GetAbsPath(c.cwd, path.Join(uploadFile.RemoteDir, uploadFile.FileName))
-		result, err := c.preCreate(uploadFile.LocalPath, uploadFile.RemoteDir)
+		result, err := c.preCreate(ctx, uploadFile.LocalPath, uploadFile.RemoteDir)
 		if err != nil {
 			return finish(err)
 		}
@@ -529,7 +539,7 @@ func (c *Client) Upload(uploadFiles []UploadFile, opts *UploadOptions) error {
 					blockHashes[res.Index] = res.MD5
 				}
 			}
-			uploadErr = c.uploadComplete(uploadId, destPath, fileSize, &blockHashes)
+			uploadErr = c.uploadComplete(ctx, uploadId, destPath, fileSize, &blockHashes)
 		}(result.UploadId, pieceCount, destPath, result.FileSize, uploadResultChan, fp, done)
 
 		// Send chunks to worker goroutines
@@ -547,7 +557,7 @@ func (c *Client) Upload(uploadFiles []UploadFile, opts *UploadOptions) error {
 			case <-ctx.Done():
 				// Let the workers and collectors finish so no goroutine
 				// outlives Upload.
-				return finish(fmt.Errorf("upload cancelled"))
+				return finish(ctx.Err())
 			case pieceChan <- args:
 			}
 		}
