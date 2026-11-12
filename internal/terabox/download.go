@@ -292,6 +292,9 @@ func (s *ansiScreen) erase() {
 type downloadProgress struct {
 	mu     sync.Mutex
 	screen progressScreen
+	// verb is the past-tense action shown in the summary line ("Downloaded",
+	// "Uploaded").
+	verb string
 
 	active  []*fileProgress
 	done    int
@@ -301,8 +304,8 @@ type downloadProgress struct {
 	last    time.Time
 }
 
-func newDownloadProgress(out io.Writer) *downloadProgress {
-	p := &downloadProgress{started: time.Now()}
+func newDownloadProgress(out io.Writer, verb string) *downloadProgress {
+	p := &downloadProgress{started: time.Now(), verb: verb}
 	// Debug logs would interleave with the redrawn block.
 	if os.Getenv(util.DebugEnvName) != "" {
 		return p
@@ -383,7 +386,7 @@ func (p *downloadProgress) renderLocked() {
 		speed = int64(float64(p.bytes) / elapsed.Seconds())
 	}
 	var summary strings.Builder
-	fmt.Fprintf(&summary, "Downloaded %d file(s), %sB, %sB/s", p.done, util.ByteCountSI(p.bytes), util.ByteCountSI(speed))
+	fmt.Fprintf(&summary, "%s %d file(s), %sB, %sB/s", p.verb, p.done, util.ByteCountSI(p.bytes), util.ByteCountSI(speed))
 	if len(p.active) > 0 {
 		fmt.Fprintf(&summary, " (%d active)", len(p.active))
 	}
@@ -615,7 +618,7 @@ func (c *Client) Download(ctx context.Context, downloadFiles []DownloadFile, rec
 		},
 	}
 
-	progress := newDownloadProgress(os.Stderr)
+	progress := newDownloadProgress(os.Stderr, "Downloaded")
 
 	started := time.Now()
 	var (
@@ -967,4 +970,3 @@ func readAPIError(resp *http.Response, reader *bufio.Reader, expected int64) err
 	}
 	return nil
 }
-

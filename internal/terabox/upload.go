@@ -22,8 +22,6 @@ import (
 	"time"
 
 	"github.com/tidwall/gjson"
-	"github.com/vbauerster/mpb/v8"
-	"github.com/vbauerster/mpb/v8/decor"
 )
 
 type UploadOptions struct {
@@ -75,6 +73,8 @@ type uploadInfo struct {
 	FilePiece     *filePiece
 	UploadId      string
 	SenderChan    chan<- uploadResult
+	// Progress is the file-level progress line this piece reports into.
+	Progress *fileProgress
 }
 
 type uploadResult struct {
@@ -198,6 +198,20 @@ func (c *Client) uploadEndpoint() string {
 	return fmt.Sprintf("https://%sc-all.%s/rest/2.0/pcs/superfile2", prefix, c.domain)
 }
 
+// progressReader counts the bytes read from a piece into the file's progress.
+type progressReader struct {
+	reader io.Reader
+	file   *fileProgress
+}
+
+func (r *progressReader) Read(p []byte) (n int, err error) {
+	n, err = r.reader.Read(p)
+	if n > 0 {
+		r.file.add(int64(n))
+	}
+	return
+}
+
 // sendResult reports a chunk result without blocking after cancellation.
 func sendResult(ctx context.Context, ch chan<- uploadResult, r uploadResult) {
 	select {
@@ -206,7 +220,7 @@ func sendResult(ctx context.Context, ch chan<- uploadResult, r uploadResult) {
 	}
 }
 
-func (c *Client) uploadChunk(ctx context.Context, pb *mpb.Progress, uploadInfo *uploadInfo) {
+func (c *Client) uploadChunk(ctx context.Context, uploadInfo *uploadInfo) {
 	resultChan := uploadInfo.SenderChan
 
 	file, err := os.Open(uploadInfo.LocalFilePath)
@@ -227,30 +241,10 @@ func (c *Client) uploadChunk(ctx context.Context, pb *mpb.Progress, uploadInfo *
 
 	fileReader := io.NewSectionReader(file, uploadInfo.FilePiece.Seek, uploadInfo.FilePiece.PieceSize)
 
-	// A byte-counting progress bar for an empty piece would never complete,
-	// so zero-byte parts (empty files) are uploaded without one.
+	// Bytes are reported as they are read from disk into the request body.
 	var proxyReader io.Reader = fileReader
-	if uploadInfo.FilePiece.PieceSize > 0 {
-		bar, _ := pb.Add(uploadInfo.FilePiece.PieceSize,
-			mpb.BarStyle().Lbound("▕").Filler("█").Tip("▌").Padding(" ").Rbound("▏").Build(),
-			mpb.BarRemoveOnComplete(),
-			mpb.PrependDecorators(
-				decor.Name(fileName+fmt.Sprintf(".%03d: ", uploadInfo.Index), decor.WCSyncSpaceR),
-				decor.OnCompleteOrOnAbort(decor.NewPercentage("%.1f", decor.WCSyncSpace), "100% "),
-			),
-			mpb.AppendDecorators(
-				decor.OnCompleteOrOnAbort(decor.CountersKibiByte("%.2f / %.2f", decor.WCSyncSpace), "Done"),
-				decor.OnCompleteOrOnAbort(decor.AverageSpeed(decor.SizeB1024(0), "% .2f", decor.WCSyncSpace), ""),
-			),
-		)
-		if bar == nil {
-			// The progress container was cancelled; the collector goroutine is
-			// already unwinding, so there is nothing left to upload here.
-			return
-		}
-		pr := bar.ProxyReader(fileReader)
-		defer pr.Close()
-		proxyReader = pr
+	if uploadInfo.Progress != nil {
+		proxyReader = &progressReader{reader: fileReader, file: uploadInfo.Progress}
 	}
 
 	// calculate md5 hash
@@ -258,7 +252,7 @@ func (c *Client) uploadChunk(ctx context.Context, pb *mpb.Progress, uploadInfo *
 		defer close(resultChan)
 		hash := md5.New()
 		if _, err := io.Copy(hash, reader); err != nil {
-			fmt.Println("Error calculating hash:", err.Error())
+			util.Debugf("error calculating hash: %v", err)
 			resultChan <- ""
 			return
 		}
@@ -272,17 +266,13 @@ func (c *Client) uploadChunk(ctx context.Context, pb *mpb.Progress, uploadInfo *
 
 		fileWriter, err := multipartWriter.CreateFormFile("file", "blob")
 		if err != nil {
-			if ctx.Err() == nil {
-				fmt.Println("Error creating part:", err.Error())
-			}
+			util.Debugf("error creating part: %v", err)
 			return
 		}
 
 		_, err = io.Copy(fileWriter, proxyReader)
 		if err != nil {
-			if ctx.Err() == nil {
-				fmt.Println("Error copying part:", err.Error())
-			}
+			util.Debugf("error copying part: %v", err)
 			return
 		}
 	}()
@@ -418,14 +408,18 @@ func (c *Client) Upload(uploadFiles []UploadFile, opts *UploadOptions) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	p := mpb.NewWithContext(
-		ctx,
-		mpb.WithOutput(os.Stderr),
-		mpb.WithWidth(40),
-		mpb.WithRefreshRate(180*time.Millisecond),
-	)
+	// Same progress block as downloads: one line per active file plus a
+	// summary line.
+	progress := newDownloadProgress(os.Stderr, "Uploaded")
+	started := time.Now()
 
-	var wg sync.WaitGroup
+	var (
+		wg        sync.WaitGroup
+		mu        sync.Mutex
+		fileCnt   int
+		okCnt     int
+		totalSize int64
+	)
 	pieceChan := make(chan *uploadInfo)
 
 	// Launch goroutines for uploading each chunk
@@ -434,15 +428,16 @@ func (c *Client) Upload(uploadFiles []UploadFile, opts *UploadOptions) error {
 		go func() {
 			defer wg.Done()
 			for info := range pieceChan {
-				c.uploadChunk(ctx, p, info)
+				c.uploadChunk(ctx, info)
 			}
 		}()
 	}
 
 	var uploadDone []chan error
 
-	// finish stops the workers, waits for every collector and closes the
-	// progress bars. It must be called exactly once on every return path.
+	// finish stops the workers, waits for every collector, clears the
+	// progress block and prints the summary. It must be called exactly once
+	// on every return path.
 	finish := func(cause error) error {
 		close(pieceChan)
 		wg.Wait()
@@ -457,7 +452,15 @@ func (c *Client) Upload(uploadFiles []UploadFile, opts *UploadOptions) error {
 				firstErr = err
 			}
 		}
-		p.Wait()
+		progress.clear()
+
+		mu.Lock()
+		if fileCnt > 0 {
+			elapsed := time.Since(started).Round(100 * time.Millisecond)
+			fmt.Printf("Uploaded %d of %d file(s), %sB in %s\n",
+				okCnt, fileCnt, util.ByteCountSI(totalSize), elapsed)
+		}
+		mu.Unlock()
 
 		if firstErr != nil {
 			return fmt.Errorf("upload failed: %w", firstErr)
@@ -465,7 +468,7 @@ func (c *Client) Upload(uploadFiles []UploadFile, opts *UploadOptions) error {
 		return cause
 	}
 
-	for i, uploadFile := range uploadFiles {
+	for _, uploadFile := range uploadFiles {
 		destPath := util.GetAbsPath(c.cwd, path.Join(uploadFile.RemoteDir, uploadFile.FileName))
 		result, err := c.preCreate(uploadFile.LocalPath, uploadFile.RemoteDir)
 		if err != nil {
@@ -473,17 +476,10 @@ func (c *Client) Upload(uploadFiles []UploadFile, opts *UploadOptions) error {
 		}
 
 		pieceCount := len(result.FilePieces)
-		bar, _ := p.Add(
-			int64(pieceCount),
-			mpb.NopStyle().Build(),
-			mpb.BarFillerClearOnComplete(),
-			mpb.BarPriority(i),
-			mpb.PrependDecorators(
-				decor.Name(fmt.Sprintf("Uploading %s ... ", uploadFile.LocalPath)),
-				decor.OnComplete(decor.Spinner(nil), "Done"),
-				decor.OnComplete(decor.CountersNoUnit(" %d / %d"), ""),
-			),
-		)
+		fp := progress.startFile(filepath.Base(uploadFile.LocalPath), result.FileSize)
+		mu.Lock()
+		fileCnt++
+		mu.Unlock()
 
 		// Launch goroutine to collect upload results
 		uploadResultChan := make(chan uploadResult, len(result.FilePieces))
@@ -496,49 +492,43 @@ func (c *Client) Upload(uploadFiles []UploadFile, opts *UploadOptions) error {
 			destPath string,
 			fileSize int64,
 			uploadResultChan chan uploadResult,
-			spinner *mpb.Bar,
+			fp *fileProgress,
 			done chan<- error,
 		) {
 			defer wg.Done()
 
 			var uploadErr error
-			defer func() { done <- uploadErr }()
-
-			abortBar := func() {
-				if spinner != nil {
-					spinner.Abort(false)
+			defer func() {
+				fp.finish(uploadErr == nil)
+				if uploadErr == nil {
+					mu.Lock()
+					okCnt++
+					totalSize += fileSize
+					mu.Unlock()
 				}
-			}
+				done <- uploadErr
+			}()
 
 			blockHashes := make([]string, chunkCount)
-			fileName := path.Base(destPath)
 			for range blockHashes {
 				select {
 				case <-ctx.Done():
 					uploadErr = ctx.Err()
-					abortBar()
 					return
 				case res := <-uploadResultChan:
 					if res.Error != nil {
-						fmt.Fprintf(os.Stderr, "Error uploading %s piece %d: %v\n", fileName, res.Index, res.Error)
-						// Stop the remaining workers and finish the progress bar so
-						// Upload does not deadlock in p.Wait().
+						// Stop the remaining workers so Upload does not
+						// hang; the error is reported once the progress
+						// block has been cleared.
 						uploadErr = res.Error
 						cancel()
-						abortBar()
 						return
 					}
 					blockHashes[res.Index] = res.MD5
-					if spinner != nil {
-						spinner.Increment()
-					}
 				}
 			}
 			uploadErr = c.uploadComplete(uploadId, destPath, fileSize, &blockHashes)
-			if uploadErr != nil {
-				fmt.Fprintf(os.Stderr, "Error uploading %s: %v\n", fileName, uploadErr)
-			}
-		}(result.UploadId, pieceCount, destPath, result.FileSize, uploadResultChan, bar, done)
+		}(result.UploadId, pieceCount, destPath, result.FileSize, uploadResultChan, fp, done)
 
 		// Send chunks to worker goroutines
 		for j, piece := range result.FilePieces {
@@ -549,11 +539,12 @@ func (c *Client) Upload(uploadFiles []UploadFile, opts *UploadOptions) error {
 				FilePiece:     piece,
 				UploadId:      result.UploadId,
 				SenderChan:    uploadResultChan,
+				Progress:      fp,
 			}
 			select {
 			case <-ctx.Done():
 				// Let the workers and collectors finish so no goroutine
-				// outlives Upload and p.Wait() cannot deadlock.
+				// outlives Upload.
 				return finish(fmt.Errorf("upload cancelled"))
 			case pieceChan <- args:
 			}
