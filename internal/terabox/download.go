@@ -104,11 +104,16 @@ func (c *Client) GetDownloadLink(remotePath string) (*DownloadLink, error) {
 	}
 
 	var fileId uint64
+	found := false
 	for _, file := range files {
 		if path.Base(file.Name) == path.Base(remotePath) {
 			fileId = file.FileId
+			found = true
 			break
 		}
+	}
+	if !found {
+		return nil, fmt.Errorf("file not found: %s", path.Base(remotePath))
 	}
 
 	body, err := util.GetResponse(c.client.R().

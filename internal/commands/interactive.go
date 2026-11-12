@@ -32,8 +32,18 @@ func RunInteractive() error {
 			break
 		}
 
-		// Simple argument parsing (does not handle quotes yet)
-		args := strings.Fields(line)
+		// Split the line into arguments, honoring single and double quotes so
+		// names with spaces work (e.g. get "Я сервер.docx").
+		args, err := splitArgs(line)
+		if err != nil {
+			fmt.Printf("Error: %v\n", err)
+			fmt.Print("tbc> ")
+			continue
+		}
+		if len(args) == 0 {
+			fmt.Print("tbc> ")
+			continue
+		}
 
 		// Prepend program name to args to satisfy urfave/cli requirements
 		// app.Run expects [program_name, command, subcommands...]
@@ -42,7 +52,7 @@ func RunInteractive() error {
 		// Execute the command
 		// We need to handle panics or exits if urfave/cli tries to exit
 		// But urfave/cli v3 usually returns error instead of exiting unless configured otherwise
-		err := app.Run(context.Background(), cmdArgs)
+		err = app.Run(context.Background(), cmdArgs)
 		if err != nil {
 			fmt.Printf("Error: %v\n", err)
 		}
@@ -55,4 +65,50 @@ func RunInteractive() error {
 	}
 
 	return nil
+}
+
+// splitArgs splits an interactive command line into arguments. Single and
+// double quotes group words, so file names containing spaces do not need to
+// be escaped. Backslashes are kept as-is (Windows paths), and an unterminated
+// quote returns an error instead of silently mis-parsing the line.
+func splitArgs(line string) ([]string, error) {
+	var (
+		args    []string
+		b       strings.Builder
+		quote   rune
+		started bool
+	)
+
+	flush := func() {
+		if started {
+			args = append(args, b.String())
+			b.Reset()
+			started = false
+		}
+	}
+
+	for _, r := range line {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				b.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote = r
+			started = true
+		case r == ' ' || r == '\t' || r == '\r' || r == '\n':
+			flush()
+		default:
+			b.WriteRune(r)
+			started = true
+		}
+	}
+
+	if quote != 0 {
+		return nil, fmt.Errorf("unclosed %c quote", quote)
+	}
+	flush()
+	return args, nil
 }

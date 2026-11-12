@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"fmt"
+	"strings"
 	"tbc/internal/terabox"
 	"tbc/internal/util"
 
@@ -67,7 +68,9 @@ func getAction(ctx context.Context, cmd *cli.Command) error {
 		DownloadChunkSize: chunkSize,
 		MaxConcurrency:    cmd.Int("split"),
 	}
-	remotePath := cmd.Args().First()
+	// Join positional arguments so unquoted names with spaces work too
+	// (get supports a single remote path).
+	remotePath := strings.Join(cmd.Args().Slice(), " ")
 
 	err = client.Download(ctx, []terabox.DownloadFile{
 		{
