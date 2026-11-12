@@ -12,8 +12,16 @@ import (
 func main() {
 	godotenv.Load()
 
-	if len(os.Args) < 2 || os.Args[1] == "gui" {
+	if len(os.Args) < 2 || os.Args[1] == "gui" || os.Args[1] == "--gui" {
 		ui.Run()
+		return
+	}
+
+	if os.Args[1] == "repl" {
+		if err := commands.RunInteractive(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		return
 	}
 
