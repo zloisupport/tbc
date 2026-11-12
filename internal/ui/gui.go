@@ -133,12 +133,14 @@ func (r *fileRow) Tapped(*fyne.PointEvent) {
 // same cookie and base-URL environment settings used by the CLI.
 func Run() {
 	a := app.New()
+
 	w := a.NewWindow("TeraBox — tbc")
 	w.Resize(fyne.NewSize(1100, 720))
 	w.SetContent(container.NewCenter(container.NewVBox(
 		widget.NewActivity(),
 		widget.NewLabel("Подключение к TeraBox…"),
 	)))
+	w.SetIcon(util.ResourceIconPng)
 	w.Show()
 
 	go func() {
