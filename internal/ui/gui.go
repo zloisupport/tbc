@@ -39,22 +39,37 @@ type uiState struct {
 	selected  *terabox.Item
 	back      []string
 	forward   []string
-	activity  []string
+	history   []operation
+	transfers []operation
 	busy      bool
 	searching bool
 
-	list       *widget.List
-	pathButton *widget.Button
-	search     *widget.Entry
-	status     *widget.Label
-	account    *canvas.Text
-	quota      *canvas.Text
-	taskButton *widget.Button
-	openButton *widget.Button
-	copyButton *widget.Button
-	moveButton *widget.Button
-	renameBtn  *widget.Button
-	deleteBtn  *widget.Button
+	list           *widget.List
+	pathButton     *widget.Button
+	search         *widget.Entry
+	status         *widget.Label
+	account        *canvas.Text
+	quota          *canvas.Text
+	taskButton     *widget.Button
+	openButton     *widget.Button
+	copyButton     *widget.Button
+	moveButton     *widget.Button
+	renameBtn      *widget.Button
+	deleteBtn      *widget.Button
+	drivePage      fyne.CanvasObject
+	operationsPage fyne.CanvasObject
+	operationsTabs *container.AppTabs
+	downloadsList  *widget.List
+	historyList    *widget.List
+	downloadsEmpty *widget.Label
+	historyEmpty   *widget.Label
+}
+
+type operation struct {
+	started  time.Time
+	title    string
+	status   string
+	transfer bool
 }
 
 type fileRow struct {
@@ -135,12 +150,12 @@ func (s *uiState) build() fyne.CanvasObject {
 	s.account.TextSize = 16
 	s.quota = canvas.NewText("Объём: загружается…", white)
 	s.quota.TextSize = 11
-	s.taskButton = widget.NewButtonWithIcon("Операции", theme.HistoryIcon(), s.showActivity)
+	s.taskButton = widget.NewButtonWithIcon("Операции", theme.HistoryIcon(), s.showOperations)
 	s.taskButton.Importance = widget.LowImportance
 
 	header := s.buildHeader()
 	toolbar := container.NewHBox(
-		toolButton("Обновить", theme.ViewRefreshIcon(), s.refresh),
+		toolButton("Обновить", theme.ViewRefreshIcon(), s.refreshFromButton),
 		toolButton("Загрузить", theme.UploadIcon(), s.upload),
 		toolButton("Скачать", theme.DownloadIcon(), s.download),
 	)
@@ -227,11 +242,105 @@ func (s *uiState) build() fyne.CanvasObject {
 	}
 
 	s.status = widget.NewLabel("Загрузка списка…")
-	content := container.NewBorder(
+	s.drivePage = container.NewBorder(
 		container.NewVBox(toolbar, widget.NewSeparator(), pathRow, searchRow, widget.NewSeparator(), listHeader),
 		s.status, nil, nil, s.list,
 	)
-	return container.NewBorder(header, nil, nil, nil, content)
+	s.operationsPage = s.buildOperationsPage()
+	s.operationsPage.Hide()
+	pages := container.NewStack(s.drivePage, s.operationsPage)
+	return container.NewBorder(header, nil, nil, nil, pages)
+}
+
+func (s *uiState) buildOperationsPage() fyne.CanvasObject {
+	s.downloadsList = widget.NewList(
+		func() int { return len(s.transfers) },
+		func() fyne.CanvasObject {
+			return container.NewVBox(widget.NewLabel(""), widget.NewProgressBarInfinite(), widget.NewSeparator())
+		},
+		func(id widget.ListItemID, obj fyne.CanvasObject) {
+			if int(id) < 0 || int(id) >= len(s.transfers) {
+				return
+			}
+			task := s.transfers[id]
+			row := obj.(*fyne.Container)
+			row.Objects[0].(*widget.Label).SetText(fmt.Sprintf("%s  %s — %s", task.started.Format("15:04:05"), task.title, task.status))
+			progress := row.Objects[1].(*widget.ProgressBarInfinite)
+			if task.status == "Выполняется" {
+				progress.Show()
+				progress.Start()
+			} else {
+				progress.Stop()
+				progress.Hide()
+			}
+		},
+	)
+	s.historyList = widget.NewList(
+		func() int { return len(s.history) },
+		func() fyne.CanvasObject { return widget.NewLabel("") },
+		func(id widget.ListItemID, obj fyne.CanvasObject) {
+			if int(id) >= 0 && int(id) < len(s.history) {
+				op := s.history[id]
+				obj.(*widget.Label).SetText(fmt.Sprintf("%s  %s — %s", op.started.Format("2006-01-02 15:04:05"), op.title, op.status))
+			}
+		},
+	)
+	s.downloadsEmpty = widget.NewLabel("Загрузок пока нет")
+	s.downloadsEmpty.Alignment = fyne.TextAlignCenter
+	s.historyEmpty = widget.NewLabel("История пока пуста")
+	s.historyEmpty.Alignment = fyne.TextAlignCenter
+	s.operationsTabs = container.NewAppTabs(
+		container.NewTabItem("Загрузки", container.NewStack(s.downloadsList, container.NewCenter(s.downloadsEmpty))),
+		container.NewTabItem("История", container.NewStack(s.historyList, container.NewCenter(s.historyEmpty))),
+	)
+	s.downloadsList.Hide()
+	s.historyList.Hide()
+	return s.operationsTabs
+}
+
+func (s *uiState) showOperations() {
+	s.drivePage.Hide()
+	s.operationsPage.Show()
+	s.refreshOperationLists()
+}
+
+func (s *uiState) showDrive() {
+	s.operationsPage.Hide()
+	s.drivePage.Show()
+}
+
+func (s *uiState) refreshOperationLists() {
+	if s.downloadsList != nil {
+		if len(s.transfers) == 0 {
+			s.downloadsList.Hide()
+			s.downloadsEmpty.Show()
+		} else {
+			s.downloadsEmpty.Hide()
+			s.downloadsList.Show()
+			s.downloadsList.Refresh()
+		}
+	}
+	if s.historyList != nil {
+		if len(s.history) == 0 {
+			s.historyList.Hide()
+			s.historyEmpty.Show()
+		} else {
+			s.historyEmpty.Hide()
+			s.historyList.Show()
+			s.historyList.Refresh()
+		}
+	}
+	active := 0
+	for _, transfer := range s.transfers {
+		if transfer.status == "Выполняется" {
+			active++
+		}
+	}
+	if active > 0 {
+		s.taskButton.SetText(fmt.Sprintf("Операции (%d)", active))
+	} else {
+		s.taskButton.SetText("Операции")
+	}
 }
 
 func (s *uiState) buildHeader() fyne.CanvasObject {
@@ -293,6 +402,16 @@ func (s *uiState) refresh() {
 	}()
 }
 
+func (s *uiState) refreshFromButton() {
+	s.recordAction("Обновление списка", "Запрошено")
+	s.refresh()
+}
+
+func (s *uiState) recordAction(title, status string) {
+	s.history = append(s.history, operation{started: time.Now(), title: title, status: status})
+	s.refreshOperationLists()
+}
+
 func (s *uiState) loadAccount() {
 	go func() {
 		name, nameErr := s.client.GetDisplayName()
@@ -337,49 +456,65 @@ func (s *uiState) disableSelectionActions() {
 }
 
 func (s *uiState) runAction(title string, action func() error, after func()) {
+	s.runTrackedAction(title, action, after, false)
+}
+
+func (s *uiState) runTransfer(title string, action func() error, after func()) {
+	s.runTrackedAction(title, action, after, true)
+}
+
+func (s *uiState) runTrackedAction(title string, action func() error, after func(), transfer bool) {
 	if s.busy {
 		return
 	}
 	s.busy = true
 	s.status.SetText(title + "…")
-	progress := dialog.NewProgressInfinite(title, "Выполняется операция…", s.window)
-	progress.Show()
+	op := operation{started: time.Now(), title: title, status: "Выполняется", transfer: transfer}
+	s.history = append(s.history, op)
+	historyIndex := len(s.history) - 1
+	transferIndex := -1
+	var progress *dialog.ProgressInfiniteDialog
+	if transfer {
+		s.transfers = append(s.transfers, op)
+		transferIndex = len(s.transfers) - 1
+		s.showOperations()
+		s.operationsTabs.SelectIndex(0)
+	} else {
+		progress = dialog.NewProgressInfinite(title, "Выполняется операция…", s.window)
+		progress.Show()
+	}
+	s.refreshOperationLists()
 	go func() {
 		err := action()
 		fyne.Do(func() {
-			progress.Hide()
-			s.busy = false
-			if err != nil {
-				dialog.ShowError(err, s.window)
-				s.status.SetText("Ошибка: " + err.Error())
-				return
+			if progress != nil {
+				progress.Hide()
 			}
-			s.addActivity(title)
-			s.status.SetText(title + " — готово")
-			if after != nil {
-				after()
-			}
+			s.finishAction(title, err, after, historyIndex, transferIndex)
 		})
 	}()
 }
 
-func (s *uiState) addActivity(text string) {
-	s.activity = append([]string{time.Now().Format("15:04:05") + "  " + text}, s.activity...)
-	s.taskButton.SetText(fmt.Sprintf("Операции (%d)", len(s.activity)))
-}
-
-func (s *uiState) showActivity() {
-	rows := container.NewVBox()
-	if len(s.activity) == 0 {
-		rows.Add(widget.NewLabel("Операций пока нет"))
-	} else {
-		for _, line := range s.activity {
-			rows.Add(widget.NewLabel(line))
-		}
+func (s *uiState) finishAction(title string, err error, after func(), historyIndex, transferIndex int) {
+	s.busy = false
+	status := "Готово"
+	if err != nil {
+		status = "Ошибка: " + err.Error()
 	}
-	d := dialog.NewCustom("История операций", "Закрыть", container.NewVScroll(rows), s.window)
-	d.Resize(fyne.NewSize(520, 380))
-	d.Show()
+	s.history[historyIndex].status = status
+	if transferIndex >= 0 {
+		s.transfers[transferIndex].status = status
+	}
+	s.refreshOperationLists()
+	if err != nil {
+		dialog.ShowError(err, s.window)
+		s.status.SetText(status)
+		return
+	}
+	s.status.SetText(title + " — готово")
+	if after != nil {
+		after()
+	}
 }
 
 func (s *uiState) navigate(destination string) {
@@ -407,6 +542,7 @@ func (s *uiState) openSelected() {
 }
 
 func (s *uiState) goHome() {
+	s.showDrive()
 	if s.client.GetCwd() == "/" {
 		s.searching = false
 		s.search.SetText("")
@@ -473,7 +609,7 @@ func (s *uiState) upload() {
 		localFile := localPath(reader.URI())
 		_ = reader.Close()
 		destination := s.client.GetCwd()
-		s.runAction("Загрузка файла", func() error {
+		s.runTransfer("Загрузка файла", func() error {
 			return runner.Upload(context.Background(), s.client, []string{localFile}, destination,
 				&terabox.UploadOptions{MaxConcurrency: 5})
 		}, s.refresh)
@@ -494,7 +630,7 @@ func (s *uiState) download() {
 			return
 		}
 		destination := localPath(folder)
-		s.runAction("Скачивание", func() error {
+		s.runTransfer("Скачивание", func() error {
 			return runner.Download(context.Background(), s.client, []string{item.Path}, destination,
 				&terabox.DownloadOptions{DownloadChunkSize: 50 << 20, MaxConcurrency: 5})
 		}, nil)
@@ -602,6 +738,7 @@ func (s *uiState) searchFiles(query string) {
 		fyne.Do(func() {
 			s.busy = false
 			if err != nil {
+				s.recordAction("Поиск: "+query, "Ошибка: "+err.Error())
 				dialog.ShowError(err, s.window)
 				s.status.SetText("Ошибка поиска")
 				return
@@ -617,6 +754,7 @@ func (s *uiState) searchFiles(query string) {
 			s.list.Refresh()
 			s.pathButton.SetText("Результаты: " + query)
 			s.status.SetText(fmt.Sprintf("Найдено: %d", len(found)))
+			s.recordAction("Поиск: "+query, fmt.Sprintf("Найдено: %d", len(found)))
 		})
 	}()
 }
