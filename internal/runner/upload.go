@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"tbc/internal/terabox"
 	"tbc/internal/util"
@@ -33,18 +34,32 @@ func Upload(
 		}
 
 		if info.IsDir() {
-			files, err := util.FindFilesRecursive(info.Name())
+			root := filepath.Clean(file)
+			parent := filepath.Dir(root)
+
+			err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if d.IsDir() {
+					return nil
+				}
+				rel, err := filepath.Rel(parent, p)
+				if err != nil {
+					return err
+				}
+				rel = filepath.ToSlash(rel) // Reprise/sub/a.txt
+				upFiles = append(upFiles, terabox.UploadFile{
+					LocalPath: p, // полный локальный путь
+					RemoteDir: path.Join(dest, path.Dir(rel)),
+					FileName:  path.Base(rel),
+				})
+				return nil
+			})
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
-				continue
 			}
-			for _, dirfile := range files {
-				upFiles = append(upFiles, terabox.UploadFile{
-					LocalPath: dirfile,
-					RemoteDir: path.Join(dest, path.Dir(dirfile)),
-					FileName:  path.Base(dirfile),
-				})
-			}
+			continue
 		} else {
 			upFiles = append(upFiles, terabox.UploadFile{
 				LocalPath: file,
