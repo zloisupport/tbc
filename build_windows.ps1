@@ -15,7 +15,7 @@ try {
 
     Write-Host "[2/3] Building tbc.exe..." -ForegroundColor Cyan
 
-    go build -o $OutputFile .\cmd\tbc\
+    go build -ldflags="-linkmode=internal" -o $OutputFile .\cmd\tbc\
 
     if ($LASTEXITCODE -ne 0) {
         throw "Go build failed!"

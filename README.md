@@ -12,7 +12,7 @@ It supports `ls`-like file listing, memory-efficient split upload/download, and 
 - **Unix-like Experience**: Familiar commands like `ls`, `cp`, `mv`, `rm`.
 - **Rich Display**: `ls` command supports ANSI colors and grid display, automatically adjusting to terminal width.
 - **Memory Efficient**: Implements streaming processing to minimize memory usage even during large file uploads/downloads.
-- **Interactive Mode**: Enter REPL mode by running without arguments to execute commands continuously.
+- **GUI and CLI**: Run without arguments to open the window, invoke CLI commands directly, or use `tbc repl` for the interactive shell.
 - **Progress Bar**: Visual progress bar for transfers.
 
 ## 📦 Installation
@@ -79,7 +79,7 @@ The value is resolved in this order: `--base-url`/`-u` → `TERABOX_BASE_URL` en
 ```text
 NAME:
    tbc - TeraBox CLI client
-            Run without arguments to enter interactive mode.
+            Run without arguments to open the GUI; use `tbc repl` for interactive mode.
 
 USAGE:
    tbc [global options] [command [command options]]
@@ -132,7 +132,7 @@ tbc put local_file.txt /remote/dir
 ```
 
 #### Interactive Mode
-Run without arguments to enter interactive mode.
+Run without arguments to open the GUI; use `tbc repl` for interactive mode.
 
 ```bash
 $ ./tbc.exe

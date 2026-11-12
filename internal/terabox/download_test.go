@@ -13,7 +13,7 @@ import (
 )
 
 func testFileProgress(total int64) *fileProgress {
-	p := newDownloadProgress(io.Discard)
+	p := newDownloadProgress(io.Discard, "downloading")
 	return p.startFile("test", total)
 }
 

@@ -10,6 +10,22 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+const replCmdName = "repl"
+
+var replCmd = &cli.Command{
+	Name:                   replCmdName,
+	Usage:                  "Start interactive REPL mode",
+	UsageText:              fmt.Sprintf("%s %s", CliName, replCmdName),
+	Flags:                  []cli.Flag{},
+	UseShortOptionHandling: true,
+}
+
+func init() {
+	replCmd.Action = func(ctx context.Context, cmd *cli.Command) error {
+		return RunInteractive()
+	}
+}
+
 func RunInteractive() error {
 	scanner := bufio.NewScanner(os.Stdin)
 	fmt.Print("tbc> ")

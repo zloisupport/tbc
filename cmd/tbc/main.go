@@ -2,9 +2,9 @@ package main
 
 import (
 	"fmt"
-	"log"
 	"os"
 	"tbc/internal/commands"
+	"tbc/internal/ui"
 
 	"github.com/joho/godotenv"
 )
@@ -12,10 +12,8 @@ import (
 func main() {
 	godotenv.Load()
 
-	if len(os.Args) < 2 {
-		if err := commands.RunInteractive(); err != nil {
-			log.Fatal(err)
-		}
+	if len(os.Args) < 2 || os.Args[1] == "gui" {
+		ui.Run()
 		return
 	}
 
