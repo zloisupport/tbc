@@ -11,16 +11,18 @@ import (
 	"strings"
 	"time"
 
+	"tbc/internal/runner"
+	"tbc/internal/terabox"
+	"tbc/internal/util"
+
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/storage"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
-	"tbc/internal/runner"
-	"tbc/internal/terabox"
-	"tbc/internal/util"
 )
 
 var (
@@ -33,17 +35,18 @@ var (
 )
 
 type uiState struct {
-	app       fyne.App
-	window    fyne.Window
-	client    *terabox.Client
-	items     []*terabox.Item
-	selected  *terabox.Item
-	back      []string
-	forward   []string
-	history   []operation
-	transfers []operation
-	busy      bool
-	searching bool
+	app         fyne.App
+	window      fyne.Window
+	client      *terabox.Client
+	downloadDir string
+	items       []*terabox.Item
+	selected    *terabox.Item
+	back        []string
+	forward     []string
+	history     []operation
+	transfers   []operation
+	busy        bool
+	searching   bool
 
 	list           *widget.List
 	pathButton     *widget.Button
@@ -717,7 +720,7 @@ func (s *uiState) makeDirectory() {
 }
 
 func (s *uiState) upload() {
-	dialog.NewFileOpen(func(reader fyne.URIReadCloser, err error) {
+	picker := dialog.NewFileOpen(func(reader fyne.URIReadCloser, err error) {
 		if err != nil {
 			dialog.ShowError(err, s.window)
 			return
@@ -732,7 +735,9 @@ func (s *uiState) upload() {
 			return runner.Upload(context.Background(), s.client, []string{localFile}, destination,
 				&terabox.UploadOptions{MaxConcurrency: 5})
 		}, s.refresh)
-	}, s.window).Show()
+	}, s.window)
+	picker.Resize(fyne.NewSize(900, 650))
+	picker.Show()
 }
 
 func (s *uiState) download() {
@@ -740,7 +745,7 @@ func (s *uiState) download() {
 		return
 	}
 	item := s.selected
-	dialog.NewFolderOpen(func(folder fyne.ListableURI, err error) {
+	picker := dialog.NewFolderOpen(func(folder fyne.ListableURI, err error) {
 		if err != nil {
 			dialog.ShowError(err, s.window)
 			return
@@ -749,6 +754,7 @@ func (s *uiState) download() {
 			return
 		}
 		destination := localPath(folder)
+		s.downloadDir = destination
 		ctx, cancel := context.WithCancel(context.Background())
 		s.runTransfer("Скачивание", item.Name, cancel, func(taskID int) error {
 			return runner.Download(ctx, s.client, []string{item.Path}, destination,
@@ -760,7 +766,14 @@ func (s *uiState) download() {
 					},
 				})
 		}, nil)
-	}, s.window).Show()
+	}, s.window)
+	if s.downloadDir != "" {
+		if location, err := storage.ListerForURI(storage.NewFileURI(s.downloadDir)); err == nil {
+			picker.SetLocation(location)
+		}
+	}
+	picker.Resize(fyne.NewSize(900, 650))
+	picker.Show()
 }
 
 func (s *uiState) copySelected() {
