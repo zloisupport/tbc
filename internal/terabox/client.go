@@ -10,7 +10,9 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"tbc/internal/util"
+	"time"
 
 	"resty.dev/v3"
 )
@@ -41,6 +43,13 @@ type Client struct {
 	domain   string
 	region   string
 	cwd      string
+
+	// homeInfo caches the per-session signing material. Fetching it for every
+	// file would add a round trip per file, which dominates downloads of many
+	// small files.
+	homeMu sync.Mutex
+	home   *homeInfo
+	homeAt time.Time
 }
 
 func NewClient(cookieStr string, httpClient *http.Client) (*Client, error) {

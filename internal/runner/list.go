@@ -100,13 +100,32 @@ func List(
 		// check wildcard
 		if strings.ContainsAny(path.Base(absPath), "*?[") {
 			matched := &FilesResults{}
+			anyMatch := false
 			for _, item := range fetched[target] {
 				if ok, _ := path.Match(path.Base(absPath), item.Name); ok {
+					anyMatch = true
+					if item.IsDir != 0 {
+						res, err := client.List(terabox.ListOptions{
+							RemoteDir: item.Path,
+							OrderBy:   sort,
+							Desc:      rev,
+						})
+						if err != nil {
+							fmt.Fprintf(os.Stderr, `"%s"`+": Fetch failed\n", item.Path)
+							continue
+						}
+						dirs = append(dirs, &DirResults{
+							OriginalArg: getDisplayPath(arg, item.Path),
+							Path:        item.Path,
+							Items:       res,
+						})
+						continue
+					}
 					matched.Add(getDisplayPath(arg, item.Path), item)
 				}
 			}
 
-			if matched.Len() == 0 {
+			if !anyMatch {
 				fmt.Fprintf(os.Stderr, `"%s"`+": No such file or directory\n", arg)
 				continue
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"tbc/internal/runner"
 	"tbc/internal/terabox"
 	"tbc/internal/util"
 
@@ -72,11 +73,7 @@ func getAction(ctx context.Context, cmd *cli.Command) error {
 	// (get supports a single remote path).
 	remotePath := strings.Join(cmd.Args().Slice(), " ")
 
-	err = client.Download(ctx, []terabox.DownloadFile{
-		{
-			RemotePath: remotePath,
-			LocalDir:   cmd.String("destination"),
-		},
-	}, nil, &opts)
-	return err
+	// runner.Download expands remote directories and wildcards before handing
+	// the individual files to the client.
+	return runner.Download(ctx, client, []string{remotePath}, cmd.String("destination"), &opts)
 }

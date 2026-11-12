@@ -19,7 +19,10 @@ func Download(
 ) error {
 	listChan := make(chan terabox.DownloadFile, opts.MaxConcurrency)
 
-	eg, egctx := errgroup.WithContext(ctx)
+	listCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	eg, egctx := errgroup.WithContext(listCtx)
 	eg.Go(func() error {
 		defer close(listChan)
 		return listRecursive(egctx, client, remotePaths, destDir, listChan)
@@ -27,6 +30,8 @@ func Download(
 
 	err := client.Download(ctx, nil, listChan, opts)
 	if err != nil {
+		// Stop the producer; it may be blocked sending on listChan.
+		cancel()
 		return err
 	}
 
@@ -53,6 +58,7 @@ func listRecursive(
 		case sender <- terabox.DownloadFile{
 			RemotePath: file.Path,
 			LocalDir:   destDir,
+			FileId:     file.FileId,
 		}:
 		}
 	}
@@ -76,6 +82,7 @@ func listRecursive(
 				case sender <- terabox.DownloadFile{
 					RemotePath: item.Path,
 					LocalDir:   baseDir,
+					FileId:     item.FileId,
 				}:
 				}
 			} else {
