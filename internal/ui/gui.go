@@ -870,6 +870,22 @@ func (s *uiState) makeDirectory() {
 }
 
 func (s *uiState) upload() {
+	var chooser *dialog.CustomDialog
+	chooseFiles := widget.NewButton("Выбрать файлы", func() {
+		chooser.Hide()
+		s.openUploadFilePicker()
+	})
+	chooseFolder := widget.NewButton("Выбрать папку", func() {
+		chooser.Hide()
+		s.openUploadFolderPicker()
+	})
+	chooser = dialog.NewCustom("Загрузка на TeraBox", "Закрыть",
+		container.NewVBox(widget.NewLabel("Что загрузить?"), chooseFiles, chooseFolder), s.window)
+	chooser.Resize(fyne.NewSize(360, 160))
+	chooser.Show()
+}
+
+func (s *uiState) openUploadFilePicker() {
 	picker := dialog.NewFileOpen(func(reader fyne.URIReadCloser, err error) {
 		if err != nil {
 			dialog.ShowError(err, s.window)
@@ -880,19 +896,39 @@ func (s *uiState) upload() {
 		}
 		localFile := localPath(reader.URI())
 		_ = reader.Close()
-		destination := s.client.GetCwd()
-		s.runTransfer("Загрузка", filepath.Base(localFile), nil, func(taskID int) error {
-			return runner.Upload(context.Background(), s.client, []string{localFile}, destination,
-				&terabox.UploadOptions{
-					MaxConcurrency: 5,
-					OnProgress: func(progress terabox.DownloadProgress) {
-						s.updateTransferProgress(taskID, progress)
-					},
-				})
-		}, s.refresh)
+		s.startUpload(localFile)
 	}, s.window)
 	picker.Resize(fyne.NewSize(900, 650))
 	picker.Show()
+}
+
+func (s *uiState) openUploadFolderPicker() {
+	picker := dialog.NewFolderOpen(func(folder fyne.ListableURI, err error) {
+		if err != nil {
+			dialog.ShowError(err, s.window)
+			return
+		}
+		if folder == nil {
+			return
+		}
+		s.startUpload(localPath(folder))
+	}, s.window)
+	picker.Resize(fyne.NewSize(900, 650))
+	picker.Show()
+}
+
+func (s *uiState) startUpload(localPath string) {
+	destination := s.client.GetCwd()
+	name := filepath.Base(filepath.Clean(localPath))
+	s.runTransfer("Загрузка", name, nil, func(taskID int) error {
+		return runner.Upload(context.Background(), s.client, []string{localPath}, destination,
+			&terabox.UploadOptions{
+				MaxConcurrency: 5,
+				OnProgress: func(progress terabox.DownloadProgress) {
+					s.updateTransferProgress(taskID, progress)
+				},
+			})
+	}, s.refresh)
 }
 
 func (s *uiState) download() {
