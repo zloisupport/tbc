@@ -26,6 +26,15 @@ import (
 type DownloadOptions struct {
 	DownloadChunkSize int64
 	MaxConcurrency    int64
+	OnProgress        func(DownloadProgress)
+}
+
+type DownloadProgress struct {
+	RemotePath      string
+	BytesDownloaded int64
+	TotalBytes      int64
+	Finished        bool
+	Succeeded       bool
 }
 
 type homeInfo struct {
@@ -290,22 +299,27 @@ func (s *ansiScreen) erase() {
 // downloadProgress draws one line per active file plus a summary line. The
 // block is redrawn in place and stays silent when the output is not a terminal.
 type downloadProgress struct {
-	mu     sync.Mutex
-	screen progressScreen
+	mu         sync.Mutex
+	screen     progressScreen
+	onProgress func(DownloadProgress)
 	// verb is the past-tense action shown in the summary line ("Downloaded",
 	// "Uploaded").
 	verb string
 
-	active  []*fileProgress
-	done    int
-	failed  int
-	bytes   int64
-	started time.Time
-	last    time.Time
+	active       []*fileProgress
+	done         int
+	failed       int
+	bytes        int64
+	started      time.Time
+	last         time.Time
+	lastCallback time.Time
 }
 
-func newDownloadProgress(out io.Writer, verb string) *downloadProgress {
+func newDownloadProgress(out io.Writer, verb string, callbacks ...func(DownloadProgress)) *downloadProgress {
 	p := &downloadProgress{started: time.Now(), verb: verb}
+	if len(callbacks) > 0 {
+		p.onProgress = callbacks[0]
+	}
 	// Debug logs would interleave with the redrawn block.
 	if os.Getenv(util.DebugEnvName) != "" {
 		return p
@@ -320,6 +334,7 @@ func (p *downloadProgress) startFile(label string, total int64) *fileProgress {
 	p.active = append(p.active, f)
 	p.renderLocked()
 	p.mu.Unlock()
+	p.notify(DownloadProgress{RemotePath: label, TotalBytes: total})
 	return f
 }
 
@@ -331,10 +346,18 @@ func (f *fileProgress) add(n int64) {
 	p.mu.Lock()
 	f.written += n
 	p.bytes += n
+	notify := time.Since(p.lastCallback) >= 100*time.Millisecond
+	if notify {
+		p.lastCallback = time.Now()
+	}
 	if time.Since(p.last) >= 100*time.Millisecond {
 		p.renderLocked()
 	}
+	event := DownloadProgress{RemotePath: f.label, BytesDownloaded: f.written, TotalBytes: f.total}
 	p.mu.Unlock()
+	if notify {
+		p.notify(event)
+	}
 }
 
 func (f *fileProgress) finish(ok bool) {
@@ -352,6 +375,19 @@ func (f *fileProgress) finish(ok bool) {
 	}
 	p.renderLocked()
 	p.mu.Unlock()
+	p.notify(DownloadProgress{
+		RemotePath:      f.label,
+		BytesDownloaded: f.written,
+		TotalBytes:      f.total,
+		Finished:        true,
+		Succeeded:       ok,
+	})
+}
+
+func (p *downloadProgress) notify(progress DownloadProgress) {
+	if p.onProgress != nil {
+		p.onProgress(progress)
+	}
 }
 
 func (p *downloadProgress) clear() {
@@ -578,7 +614,6 @@ func (r *linkRefresher) refresh(failed *DownloadLink) (*DownloadLink, error) {
 	return link, nil
 }
 
-
 func (c *Client) Download(ctx context.Context, downloadFiles []DownloadFile, receiver <-chan DownloadFile, opts *DownloadOptions) error {
 	if downloadFiles == nil && receiver == nil {
 		return fmt.Errorf("must specify one of downloadFiles or receiver")
@@ -618,7 +653,7 @@ func (c *Client) Download(ctx context.Context, downloadFiles []DownloadFile, rec
 		},
 	}
 
-	progress := newDownloadProgress(os.Stderr, "Downloaded")
+	progress := newDownloadProgress(os.Stderr, "Downloaded", opts.OnProgress)
 
 	started := time.Now()
 	var (

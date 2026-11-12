@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image/color"
 	"path"
@@ -66,10 +67,14 @@ type uiState struct {
 }
 
 type operation struct {
-	started  time.Time
-	title    string
-	status   string
-	transfer bool
+	started      time.Time
+	title        string
+	fileName     string
+	status       string
+	percent      float64
+	hasPercent   bool
+	cancel       context.CancelFunc
+	historyIndex int
 }
 
 type fileRow struct {
@@ -256,7 +261,12 @@ func (s *uiState) buildOperationsPage() fyne.CanvasObject {
 	s.downloadsList = widget.NewList(
 		func() int { return len(s.transfers) },
 		func() fyne.CanvasObject {
-			return container.NewVBox(widget.NewLabel(""), widget.NewProgressBarInfinite(), widget.NewSeparator())
+			label := widget.NewLabel("")
+			activity := widget.NewProgressBarInfinite()
+			progress := widget.NewProgressBar()
+			cancel := widget.NewButton("Отмена", nil)
+			controls := container.NewBorder(nil, nil, nil, cancel, container.NewVBox(activity, progress))
+			return container.NewVBox(label, controls, widget.NewSeparator())
 		},
 		func(id widget.ListItemID, obj fyne.CanvasObject) {
 			if int(id) < 0 || int(id) >= len(s.transfers) {
@@ -264,13 +274,37 @@ func (s *uiState) buildOperationsPage() fyne.CanvasObject {
 			}
 			task := s.transfers[id]
 			row := obj.(*fyne.Container)
-			row.Objects[0].(*widget.Label).SetText(fmt.Sprintf("%s  %s — %s", task.started.Format("15:04:05"), task.title, task.status))
-			progress := row.Objects[1].(*widget.ProgressBarInfinite)
-			if task.status == "Выполняется" {
-				progress.Show()
-				progress.Start()
+			row.Objects[0].(*widget.Label).SetText(formatOperation(task))
+			controls := row.Objects[1].(*fyne.Container)
+			bars := controls.Objects[0].(*fyne.Container)
+			activity := bars.Objects[0].(*widget.ProgressBarInfinite)
+			progress := bars.Objects[1].(*widget.ProgressBar)
+			cancel := controls.Objects[1].(*widget.Button)
+			cancel.OnTapped = func() { s.cancelTransfer(id) }
+			running := task.status == "Выполняется" || task.status == "Отмена…"
+			if running {
+				if task.cancel != nil && task.status == "Выполняется" {
+					cancel.Show()
+					cancel.Enable()
+				} else {
+					cancel.Hide()
+				}
+				if task.hasPercent {
+					activity.Stop()
+					activity.Hide()
+					progress.Show()
+					progress.SetValue(task.percent / 100)
+					progress.TextFormatter = func() string { return fmt.Sprintf("%.0f%%", progress.Value*100) }
+				} else {
+					progress.Hide()
+					activity.Show()
+					activity.Start()
+				}
 			} else {
-				progress.Stop()
+				cancel.Hide()
+				cancel.Disable()
+				activity.Stop()
+				activity.Hide()
 				progress.Hide()
 			}
 		},
@@ -281,7 +315,7 @@ func (s *uiState) buildOperationsPage() fyne.CanvasObject {
 		func(id widget.ListItemID, obj fyne.CanvasObject) {
 			if int(id) >= 0 && int(id) < len(s.history) {
 				op := s.history[id]
-				obj.(*widget.Label).SetText(fmt.Sprintf("%s  %s — %s", op.started.Format("2006-01-02 15:04:05"), op.title, op.status))
+				obj.(*widget.Label).SetText(formatOperation(op))
 			}
 		},
 	)
@@ -341,6 +375,67 @@ func (s *uiState) refreshOperationLists() {
 	} else {
 		s.taskButton.SetText("Операции")
 	}
+}
+
+func (s *uiState) cancelTransfer(taskID widget.ListItemID) {
+	if int(taskID) < 0 || int(taskID) >= len(s.transfers) {
+		return
+	}
+	task := &s.transfers[taskID]
+	if task.status != "Выполняется" || task.cancel == nil {
+		return
+	}
+	task.status = "Отмена…"
+	task.cancel()
+	s.history[task.historyIndex].status = task.status
+	s.refreshOperationLists()
+}
+
+func (s *uiState) updateDownloadProgress(taskID int, progress terabox.DownloadProgress) {
+	fyne.Do(func() {
+		if taskID < 0 || taskID >= len(s.transfers) {
+			return
+		}
+		task := &s.transfers[taskID]
+		fileName := path.Base(progress.RemotePath)
+		if progress.Finished && progress.RemotePath != "" {
+			status := "Завершено"
+			if !progress.Succeeded {
+				status = "Ошибка"
+				if task.status == "Отмена…" {
+					status = "Отменено"
+				}
+			}
+			s.history = append(s.history, operation{
+				started:  time.Now(),
+				title:    "Скачивание файла",
+				fileName: fileName,
+				status:   status,
+			})
+		}
+		if task.status != "Выполняется" {
+			s.refreshOperationLists()
+			return
+		}
+		if progress.RemotePath != "" {
+			task.fileName = fileName
+		}
+		if progress.TotalBytes > 0 {
+			task.percent = float64(progress.BytesDownloaded) * 100 / float64(progress.TotalBytes)
+			if progress.Finished && progress.Succeeded {
+				task.percent = 100
+			}
+			if task.percent < 0 {
+				task.percent = 0
+			}
+			if task.percent > 100 {
+				task.percent = 100
+			}
+			task.hasPercent = true
+		}
+		s.history[task.historyIndex].fileName = task.fileName
+		s.refreshOperationLists()
+	})
 }
 
 func (s *uiState) buildHeader() fyne.CanvasObject {
@@ -412,6 +507,14 @@ func (s *uiState) recordAction(title, status string) {
 	s.refreshOperationLists()
 }
 
+func formatOperation(op operation) string {
+	title := op.title
+	if op.fileName != "" {
+		title += ": " + op.fileName
+	}
+	return fmt.Sprintf("%s  %s — %s", op.started.Format("2006-01-02 15:04:05"), title, op.status)
+}
+
 func (s *uiState) loadAccount() {
 	go func() {
 		name, nameErr := s.client.GetDisplayName()
@@ -456,25 +559,31 @@ func (s *uiState) disableSelectionActions() {
 }
 
 func (s *uiState) runAction(title string, action func() error, after func()) {
-	s.runTrackedAction(title, action, after, false)
+	s.runTrackedAction(title, "", nil, func(int) error { return action() }, after, false)
 }
 
-func (s *uiState) runTransfer(title string, action func() error, after func()) {
-	s.runTrackedAction(title, action, after, true)
+func (s *uiState) runTransfer(title, fileName string, cancel context.CancelFunc, action func(int) error, after func()) {
+	s.runTrackedAction(title, fileName, cancel, action, after, true)
 }
 
-func (s *uiState) runTrackedAction(title string, action func() error, after func(), transfer bool) {
+func (s *uiState) runTrackedAction(title, fileName string, cancel context.CancelFunc, action func(int) error, after func(), transfer bool) {
 	if s.busy {
+		if cancel != nil {
+			cancel()
+		}
 		return
 	}
 	s.busy = true
 	s.status.SetText(title + "…")
-	op := operation{started: time.Now(), title: title, status: "Выполняется", transfer: transfer}
+	op := operation{started: time.Now(), title: title, fileName: fileName, status: "Выполняется", cancel: cancel}
 	s.history = append(s.history, op)
 	historyIndex := len(s.history) - 1
+	op.historyIndex = historyIndex
+	s.history[historyIndex] = op
 	transferIndex := -1
 	var progress *dialog.ProgressInfiniteDialog
 	if transfer {
+		op.historyIndex = historyIndex
 		s.transfers = append(s.transfers, op)
 		transferIndex = len(s.transfers) - 1
 		s.showOperations()
@@ -485,7 +594,7 @@ func (s *uiState) runTrackedAction(title string, action func() error, after func
 	}
 	s.refreshOperationLists()
 	go func() {
-		err := action()
+		err := action(transferIndex)
 		fyne.Do(func() {
 			if progress != nil {
 				progress.Hide()
@@ -499,15 +608,25 @@ func (s *uiState) finishAction(title string, err error, after func(), historyInd
 	s.busy = false
 	status := "Готово"
 	if err != nil {
-		status = "Ошибка: " + err.Error()
+		if errors.Is(err, context.Canceled) {
+			status = "Отменено"
+		} else {
+			status = "Ошибка: " + err.Error()
+		}
 	}
 	s.history[historyIndex].status = status
 	if transferIndex >= 0 {
 		s.transfers[transferIndex].status = status
+		if s.transfers[transferIndex].cancel != nil {
+			s.transfers[transferIndex].cancel()
+			s.transfers[transferIndex].cancel = nil
+		}
 	}
 	s.refreshOperationLists()
 	if err != nil {
-		dialog.ShowError(err, s.window)
+		if !errors.Is(err, context.Canceled) {
+			dialog.ShowError(err, s.window)
+		}
 		s.status.SetText(status)
 		return
 	}
@@ -584,7 +703,7 @@ func (s *uiState) makeDirectory() {
 		if name == "" {
 			return
 		}
-		s.runAction("Создание папки", func() error {
+		s.runAction("Создание папки: "+name, func() error {
 			ok, err := s.client.MakeDir(name)
 			if err != nil {
 				return err
@@ -609,7 +728,7 @@ func (s *uiState) upload() {
 		localFile := localPath(reader.URI())
 		_ = reader.Close()
 		destination := s.client.GetCwd()
-		s.runTransfer("Загрузка файла", func() error {
+		s.runTransfer("Загрузка", filepath.Base(localFile), nil, func(int) error {
 			return runner.Upload(context.Background(), s.client, []string{localFile}, destination,
 				&terabox.UploadOptions{MaxConcurrency: 5})
 		}, s.refresh)
@@ -630,9 +749,16 @@ func (s *uiState) download() {
 			return
 		}
 		destination := localPath(folder)
-		s.runTransfer("Скачивание", func() error {
-			return runner.Download(context.Background(), s.client, []string{item.Path}, destination,
-				&terabox.DownloadOptions{DownloadChunkSize: 50 << 20, MaxConcurrency: 5})
+		ctx, cancel := context.WithCancel(context.Background())
+		s.runTransfer("Скачивание", item.Name, cancel, func(taskID int) error {
+			return runner.Download(ctx, s.client, []string{item.Path}, destination,
+				&terabox.DownloadOptions{
+					DownloadChunkSize: 50 << 20,
+					MaxConcurrency:    5,
+					OnProgress: func(progress terabox.DownloadProgress) {
+						s.updateDownloadProgress(taskID, progress)
+					},
+				})
 		}, nil)
 	}, s.window).Show()
 }
@@ -655,7 +781,7 @@ func (s *uiState) transferSelected(title string, move bool) {
 		if destination == "" {
 			return
 		}
-		s.runAction(title, func() error {
+		s.runAction(title+": "+item.Name, func() error {
 			var ok bool
 			var err error
 			if move {
@@ -685,7 +811,7 @@ func (s *uiState) renameSelected() {
 			return
 		}
 		destination := path.Join(path.Dir(item.Path), name)
-		s.runAction("Переименование", func() error {
+		s.runAction(fmt.Sprintf("Переименование: %s → %s", item.Name, name), func() error {
 			ok, err := s.client.Move([]string{item.Path}, destination, terabox.OpNone)
 			if err != nil {
 				return err
@@ -707,7 +833,7 @@ func (s *uiState) deleteSelected() {
 		if !ok {
 			return
 		}
-		s.runAction("Удаление", func() error {
+		s.runAction("Удаление: "+item.Name, func() error {
 			removed, err := s.client.Remove([]string{item.Path})
 			if err != nil {
 				return err
