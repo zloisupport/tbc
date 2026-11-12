@@ -27,6 +27,8 @@ import (
 type UploadOptions struct {
 	// MaxConcurrency is the number of chunks uploaded in parallel.
 	MaxConcurrency int64
+	// OnProgress receives per-file upload progress updates.
+	OnProgress func(DownloadProgress)
 }
 
 // pcsSliceSize returns the slice size the PCS server uses for a file of the
@@ -410,7 +412,7 @@ func (c *Client) Upload(uploadFiles []UploadFile, opts *UploadOptions) error {
 
 	// Same progress block as downloads: one line per active file plus a
 	// summary line.
-	progress := newDownloadProgress(os.Stderr, "Uploaded")
+	progress := newDownloadProgress(os.Stderr, "Uploaded", opts.OnProgress)
 	started := time.Now()
 
 	var (

@@ -447,7 +447,7 @@ func (s *uiState) cancelTransfer(taskID widget.ListItemID) {
 	s.refreshOperationLists()
 }
 
-func (s *uiState) updateDownloadProgress(taskID int, progress terabox.DownloadProgress) {
+func (s *uiState) updateTransferProgress(taskID int, progress terabox.DownloadProgress) {
 	fyne.Do(func() {
 		transferIndex := s.transferIndex(taskID)
 		if transferIndex < 0 {
@@ -465,7 +465,7 @@ func (s *uiState) updateDownloadProgress(taskID int, progress terabox.DownloadPr
 			}
 			s.history = append(s.history, operation{
 				started:  time.Now(),
-				title:    "Скачивание файла",
+				title:    task.title + " файла",
 				fileName: fileName,
 				status:   status,
 			})
@@ -713,7 +713,7 @@ func (s *uiState) startNextDownload() {
 				MaxConcurrency:    5,
 				MaxParallelFiles:  1,
 				OnProgress: func(progress terabox.DownloadProgress) {
-					s.updateDownloadProgress(job.id, progress)
+					s.updateTransferProgress(job.id, progress)
 				},
 			})
 		fyne.Do(func() { s.finishDownload(job, err) })
@@ -881,9 +881,14 @@ func (s *uiState) upload() {
 		localFile := localPath(reader.URI())
 		_ = reader.Close()
 		destination := s.client.GetCwd()
-		s.runTransfer("Загрузка", filepath.Base(localFile), nil, func(int) error {
+		s.runTransfer("Загрузка", filepath.Base(localFile), nil, func(taskID int) error {
 			return runner.Upload(context.Background(), s.client, []string{localFile}, destination,
-				&terabox.UploadOptions{MaxConcurrency: 5})
+				&terabox.UploadOptions{
+					MaxConcurrency: 5,
+					OnProgress: func(progress terabox.DownloadProgress) {
+						s.updateTransferProgress(taskID, progress)
+					},
+				})
 		}, s.refresh)
 	}, s.window)
 	picker.Resize(fyne.NewSize(900, 650))
