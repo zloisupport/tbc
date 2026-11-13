@@ -63,25 +63,26 @@ type uiState struct {
 	uploadFilesEmpty     *widget.Label
 	uploadFilesList      *widget.List
 
-	list           *widget.List
-	pathButton     *widget.Button
-	search         *widget.Entry
-	status         *widget.Label
-	account        *canvas.Text
-	quota          *canvas.Text
-	taskButton     *widget.Button
-	openButton     *widget.Button
-	copyButton     *widget.Button
-	moveButton     *widget.Button
-	renameBtn      *widget.Button
-	deleteBtn      *widget.Button
-	drivePage      fyne.CanvasObject
-	operationsPage fyne.CanvasObject
-	operationsTabs *container.AppTabs
-	downloadsList  *widget.List
-	historyList    *widget.List
-	downloadsEmpty *widget.Label
-	historyEmpty   *widget.Label
+	list            *widget.List
+	pathButton      *widget.Button
+	search          *widget.Entry
+	status          *widget.Label
+	account         *canvas.Text
+	quota           *canvas.Text
+	downloadsButton *widget.Button
+	historyButton   *widget.Button
+	openButton      *widget.Button
+	copyButton      *widget.Button
+	moveButton      *widget.Button
+	renameBtn       *widget.Button
+	deleteBtn       *widget.Button
+	drivePage       fyne.CanvasObject
+	operationsPage  fyne.CanvasObject
+	historyPage     fyne.CanvasObject
+	downloadsList   *widget.List
+	historyList     *widget.List
+	downloadsEmpty  *widget.Label
+	historyEmpty    *widget.Label
 }
 
 type operation struct {
@@ -244,8 +245,10 @@ func (s *uiState) build() fyne.CanvasObject {
 	s.account.TextSize = 16
 	s.quota = canvas.NewText("Объём: загружается…", white)
 	s.quota.TextSize = 11
-	s.taskButton = widget.NewButtonWithIcon("Операции", theme.HistoryIcon(), s.showOperations)
-	s.taskButton.Importance = widget.LowImportance
+	s.downloadsButton = widget.NewButtonWithIcon("Загрузки", theme.DownloadIcon(), s.showDownloads)
+	s.downloadsButton.Importance = widget.HighImportance
+	s.historyButton = widget.NewButtonWithIcon("История", theme.HistoryIcon(), s.showHistory)
+	s.historyButton.Importance = widget.HighImportance
 
 	header := s.buildHeader()
 	toolbar := container.NewHBox(
@@ -342,7 +345,7 @@ func (s *uiState) build() fyne.CanvasObject {
 	)
 	s.operationsPage = s.buildOperationsPage()
 	s.operationsPage.Hide()
-	pages := container.NewStack(s.drivePage, s.operationsPage)
+	pages := container.NewStack(s.drivePage, s.operationsPage, s.historyPage)
 	return container.NewBorder(header, nil, nil, nil, pages)
 }
 
@@ -498,25 +501,36 @@ func (s *uiState) buildOperationsPage() fyne.CanvasObject {
 	downloadsSplit := container.NewVSplit(downloadsContent, uploadFilesPane)
 	downloadsSplit.Offset = 0.55
 
-	s.operationsTabs = container.NewAppTabs(
-		container.NewTabItem("Загрузки", downloadsSplit),
-		container.NewTabItem("История", container.NewStack(s.historyList, container.NewCenter(s.historyEmpty))),
-	)
+	s.historyPage = container.NewStack(s.historyList, container.NewCenter(s.historyEmpty))
+	s.historyPage.Hide()
 	s.downloadsList.Hide()
 	s.historyList.Hide()
 	s.uploadFilesList.Hide()
 	s.refreshUploadFiles()
-	return s.operationsTabs
+	return downloadsSplit
 }
 
 func (s *uiState) showOperations() {
+	s.showDownloads()
+}
+
+func (s *uiState) showDownloads() {
 	s.drivePage.Hide()
+	s.historyPage.Hide()
 	s.operationsPage.Show()
+	s.refreshOperationLists()
+}
+
+func (s *uiState) showHistory() {
+	s.drivePage.Hide()
+	s.operationsPage.Hide()
+	s.historyPage.Show()
 	s.refreshOperationLists()
 }
 
 func (s *uiState) showDrive() {
 	s.operationsPage.Hide()
+	s.historyPage.Hide()
 	s.drivePage.Show()
 }
 
@@ -549,9 +563,9 @@ func (s *uiState) refreshOperationLists() {
 		}
 	}
 	if active > 0 {
-		s.taskButton.SetText(fmt.Sprintf("Операции (%d)", active))
+		s.downloadsButton.SetText(fmt.Sprintf("Загрузки (%d)", active))
 	} else {
-		s.taskButton.SetText("Операции")
+		s.downloadsButton.SetText("Загрузки")
 	}
 }
 
@@ -751,10 +765,9 @@ func (s *uiState) buildHeader() fyne.CanvasObject {
 	left := container.NewHBox(logo, widget.NewIcon(theme.AccountIcon()), user)
 	myDrive := widget.NewButtonWithIcon("Мой диск", theme.FolderIcon(), s.goHome)
 	myDrive.Importance = widget.HighImportance
-	center := container.NewHBox(myDrive)
-	return container.NewStack(canvas.NewRectangle(blue), container.NewBorder(nil, nil,
-		container.NewPadded(container.NewHBox(left, center)),
-		container.NewPadded(s.taskButton), nil))
+	navigation := container.NewHBox(myDrive, s.downloadsButton, s.historyButton)
+	return container.NewStack(canvas.NewRectangle(blue),
+		container.NewPadded(container.NewHBox(left, navigation)))
 }
 
 func toolButton(label string, icon fyne.Resource, action func()) *widget.Button {
@@ -938,7 +951,6 @@ func (s *uiState) enqueueDownload(item *terabox.Item, destination string) {
 		destination: destination, cancel: cancel,
 	})
 	s.showOperations()
-	s.operationsTabs.SelectIndex(0)
 	s.refreshOperationLists()
 	s.startNextDownload()
 }
@@ -1203,7 +1215,6 @@ func (s *uiState) beginUpload(planned []runner.PlannedUpload, destination, selec
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s.showOperations()
-	s.operationsTabs.SelectIndex(0)
 	s.runTransfer("Загрузка", taskName, cancel, planned, destination, selection, func(taskID int) error {
 		return runner.UploadPlanned(ctx, s.client, planned,
 			&terabox.UploadOptions{
