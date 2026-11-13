@@ -1161,7 +1161,7 @@ func (s *uiState) renameSelected() {
 		return
 	}
 	item := s.selected
-	d := dialog.NewEntryDialog("Переименовать", "Новое имя", func(name string) {
+	d := dialog.NewEntryDialog("Переименовать", "Имя файла или папки", func(name string) {
 		name = strings.TrimSpace(name)
 		if name == "" || name == item.Name {
 			return
@@ -1179,6 +1179,7 @@ func (s *uiState) renameSelected() {
 		}, s.refresh)
 	}, s.window)
 
+	d.SetText(item.Name)
 	d.Resize(fyne.NewSize(400, 150))
 	d.Show()
 }

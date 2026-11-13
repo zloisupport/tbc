@@ -76,7 +76,7 @@ type remoteDirPicker struct {
 	entries  []*terabox.Item
 	chosen   string
 
-	pathEntry    *widget.Entry
+	pathLabel    *widget.Label
 	list         *widget.List
 	summary      *widget.Label
 	empty        *widget.Label
@@ -98,9 +98,8 @@ func newRemoteDirPicker(
 		startDir: startDir,
 	}
 
-	p.pathEntry = widget.NewEntry()
-	p.pathEntry.SetPlaceHolder("Путь на TeraBox")
-	p.pathEntry.OnSubmitted = func(text string) { p.navigate(text) }
+	p.pathLabel = widget.NewLabel("/")
+	p.pathLabel.Truncation = fyne.TextTruncateEllipsis
 
 	upButton := widget.NewButtonWithIcon("", theme.MoveUpIcon(), p.goUp)
 	selectCurrent := widget.NewButtonWithIcon("Выбрать текущую", theme.FolderIcon(), func() {
@@ -126,7 +125,7 @@ func newRemoteDirPicker(
 		},
 	)
 
-	nav := container.NewBorder(nil, nil, upButton, selectCurrent, p.pathEntry)
+	nav := container.NewBorder(nil, nil, upButton, selectCurrent, p.pathLabel)
 	hint := widget.NewLabelWithStyle("Клик по папке — выбрать, стрелка справа — открыть",
 		fyne.TextAlignLeading, fyne.TextStyle{Italic: true})
 	top := container.NewVBox(nav, hint)
@@ -157,7 +156,7 @@ func (p *remoteDirPicker) navigate(dir string) {
 	dir = path.Clean(dir)
 
 	p.current = dir
-	p.pathEntry.SetText(dir)
+	p.pathLabel.SetText(dir)
 	p.summary.SetText("Загрузка списка папок…")
 	p.entries = nil
 	p.list.Refresh()
