@@ -27,6 +27,10 @@ import (
 type UploadOptions struct {
 	// MaxConcurrency is the number of chunks uploaded in parallel.
 	MaxConcurrency int64
+	// SequentialFiles waits for each file before starting the next one.
+	SequentialFiles bool
+	// ShouldUpload is checked before each file starts and can skip pending files.
+	ShouldUpload func(UploadFile) bool
 	// OnProgress receives per-file upload progress updates.
 	OnProgress func(DownloadProgress)
 }
@@ -481,6 +485,9 @@ func (c *Client) UploadContext(parent context.Context, uploadFiles []UploadFile,
 		if err := ctx.Err(); err != nil {
 			return finish(err)
 		}
+		if opts.ShouldUpload != nil && !opts.ShouldUpload(uploadFile) {
+			continue
+		}
 		destPath := util.GetAbsPath(c.cwd, path.Join(uploadFile.RemoteDir, uploadFile.FileName))
 		result, err := c.preCreate(ctx, uploadFile.LocalPath, uploadFile.RemoteDir)
 		if err != nil {
@@ -488,7 +495,7 @@ func (c *Client) UploadContext(parent context.Context, uploadFiles []UploadFile,
 		}
 
 		pieceCount := len(result.FilePieces)
-		fp := progress.startFile(filepath.Base(uploadFile.LocalPath), result.FileSize)
+		fp := progress.startFilePath(filepath.Base(uploadFile.LocalPath), uploadFile.LocalPath, result.FileSize)
 		mu.Lock()
 		fileCnt++
 		mu.Unlock()
@@ -559,6 +566,14 @@ func (c *Client) UploadContext(parent context.Context, uploadFiles []UploadFile,
 				// outlives Upload.
 				return finish(ctx.Err())
 			case pieceChan <- args:
+			}
+		}
+
+		if opts.SequentialFiles {
+			uploadErr := <-done
+			uploadDone = uploadDone[:len(uploadDone)-1]
+			if uploadErr != nil {
+				return finish(uploadErr)
 			}
 		}
 	}

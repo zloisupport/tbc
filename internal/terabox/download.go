@@ -252,6 +252,7 @@ func (w *progressWriter) Write(p []byte) (n int, err error) {
 type fileProgress struct {
 	parent  *downloadProgress
 	label   string
+	path    string
 	total   int64
 	written int64
 	started time.Time
@@ -330,12 +331,16 @@ func newDownloadProgress(out io.Writer, verb string, callbacks ...func(DownloadP
 }
 
 func (p *downloadProgress) startFile(label string, total int64) *fileProgress {
-	f := &fileProgress{parent: p, label: label, total: total, started: time.Now()}
+	return p.startFilePath(label, label, total)
+}
+
+func (p *downloadProgress) startFilePath(label, progressPath string, total int64) *fileProgress {
+	f := &fileProgress{parent: p, label: label, path: progressPath, total: total, started: time.Now()}
 	p.mu.Lock()
 	p.active = append(p.active, f)
 	p.renderLocked()
 	p.mu.Unlock()
-	p.notify(DownloadProgress{RemotePath: label, TotalBytes: total})
+	p.notify(DownloadProgress{RemotePath: progressPath, TotalBytes: total})
 	return f
 }
 
@@ -354,7 +359,7 @@ func (f *fileProgress) add(n int64) {
 	if time.Since(p.last) >= 100*time.Millisecond {
 		p.renderLocked()
 	}
-	event := DownloadProgress{RemotePath: f.label, BytesDownloaded: f.written, TotalBytes: f.total}
+	event := DownloadProgress{RemotePath: f.path, BytesDownloaded: f.written, TotalBytes: f.total}
 	p.mu.Unlock()
 	if notify {
 		p.notify(event)
@@ -377,7 +382,7 @@ func (f *fileProgress) finish(ok bool) {
 	p.renderLocked()
 	p.mu.Unlock()
 	p.notify(DownloadProgress{
-		RemotePath:      f.label,
+		RemotePath:      f.path,
 		BytesDownloaded: f.written,
 		TotalBytes:      f.total,
 		Finished:        true,

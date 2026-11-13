@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"tbc/internal/runner"
@@ -51,15 +52,16 @@ type uiState struct {
 	preparingUpload bool
 	searching       bool
 
-	selectedTransferID int
-	uploadFilesIndex   int
-	uploadFiles        []runner.PlannedUpload
-	uploadFilesDest    string
-	uploadFilesFor     int
-	uploadFilesHeader  *widget.Label
-	uploadFilesDestLbl *widget.Label
-	uploadFilesEmpty   *widget.Label
-	uploadFilesList    *widget.List
+	selectedTransferID   int
+	uploadFilesIndex     int
+	uploadFiles          []runner.PlannedUpload
+	uploadFilesDest      string
+	uploadFilesSelection *uploadSelection
+	uploadFilesFor       int
+	uploadFilesHeader    *widget.Label
+	uploadFilesDestLbl   *widget.Label
+	uploadFilesEmpty     *widget.Label
+	uploadFilesList      *widget.List
 
 	list           *widget.List
 	pathButton     *widget.Button
@@ -95,6 +97,62 @@ type operation struct {
 
 	uploadPlan        []runner.PlannedUpload
 	uploadDestination string
+	uploadSelection   *uploadSelection
+}
+
+type uploadSelection struct {
+	mu       sync.Mutex
+	enabled  map[string]bool
+	statuses map[string]string
+}
+
+func newUploadSelection(plan []runner.PlannedUpload) *uploadSelection {
+	selection := &uploadSelection{
+		enabled:  make(map[string]bool, len(plan)),
+		statuses: make(map[string]string, len(plan)),
+	}
+	for _, item := range plan {
+		selection.enabled[item.LocalPath] = true
+	}
+	return selection
+}
+
+func (u *uploadSelection) snapshot(filePath string) (bool, string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.enabled[filePath], u.statuses[filePath]
+}
+
+func (u *uploadSelection) setEnabled(filePath string, enabled bool) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	status := u.statuses[filePath]
+	if status == "Загружается" || status == "Готово" || status == "Ошибка" {
+		return false
+	}
+	u.enabled[filePath] = enabled
+	if enabled {
+		u.statuses[filePath] = "Ожидает"
+	} else {
+		u.statuses[filePath] = "Пропущен"
+	}
+	return true
+}
+
+func (u *uploadSelection) claim(file terabox.UploadFile) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !u.enabled[file.LocalPath] {
+		return false
+	}
+	u.statuses[file.LocalPath] = "Загружается"
+	return true
+}
+
+func (u *uploadSelection) finish(filePath, status string) {
+	u.mu.Lock()
+	u.statuses[filePath] = status
+	u.mu.Unlock()
 }
 
 type downloadJob struct {
@@ -388,11 +446,13 @@ func (s *uiState) buildOperationsPage() fyne.CanvasObject {
 	s.uploadFilesList = widget.NewList(
 		func() int { return len(s.uploadFiles) },
 		func() fyne.CanvasObject {
+			include := widget.NewCheck("", nil)
 			name := widget.NewLabel("")
 			name.Truncation = fyne.TextTruncateEllipsis
+			status := widget.NewLabel("")
 			size := widget.NewLabel("")
 			size.Alignment = fyne.TextAlignTrailing
-			return container.NewBorder(nil, nil, nil, size, name)
+			return container.NewBorder(nil, nil, include, container.NewHBox(status, size), name)
 		},
 		func(id widget.ListItemID, obj fyne.CanvasObject) {
 			if int(id) < 0 || int(id) >= len(s.uploadFiles) {
@@ -400,8 +460,33 @@ func (s *uiState) buildOperationsPage() fyne.CanvasObject {
 			}
 			item := s.uploadFiles[id]
 			row := obj.(*fyne.Container)
+			include := row.Objects[1].(*widget.Check)
+			right := row.Objects[2].(*fyne.Container)
+			statusLabel := right.Objects[0].(*widget.Label)
+			state := s.uploadFilesSelection
+			checked, status := true, "Ожидает"
+			if state != nil {
+				checked, status = state.snapshot(item.LocalPath)
+				if status == "" {
+					status = "Ожидает"
+				}
+			}
+			include.OnChanged = func(checked bool) {
+				if state == nil || !state.setEnabled(item.LocalPath, checked) {
+					s.uploadFilesList.Refresh()
+					return
+				}
+				s.refreshUploadFiles()
+			}
+			include.Checked = checked
+			if status == "Загружается" || status == "Готово" || status == "Ошибка" {
+				include.Disable()
+			} else {
+				include.Enable()
+			}
 			row.Objects[0].(*widget.Label).SetText(uploadRelativePath(item, s.uploadFilesDest))
-			row.Objects[1].(*widget.Label).SetText(formatSize(uint64(item.Size), false))
+			statusLabel.SetText(status)
+			right.Objects[1].(*widget.Label).SetText(formatSize(uint64(item.Size), false))
 		},
 	)
 	uploadFilesPane := container.NewBorder(
@@ -504,16 +589,21 @@ func (s *uiState) refreshUploadFiles() {
 
 	var plan []runner.PlannedUpload
 	destination := ""
+	var selection *uploadSelection
 	if idx >= 0 {
 		plan = s.transfers[idx].uploadPlan
 		destination = s.transfers[idx].uploadDestination
+		selection = s.transfers[idx].uploadSelection
 	}
 	if s.selectedTransferID == s.uploadFilesFor && destination == s.uploadFilesDest {
+		s.uploadFilesList.Refresh()
+		s.updateUploadFilesSummary(plan, destination, selection)
 		return
 	}
 	s.uploadFilesFor = s.selectedTransferID
 	s.uploadFiles = plan
 	s.uploadFilesDest = destination
+	s.uploadFilesSelection = selection
 
 	if len(plan) == 0 {
 		s.uploadFilesList.Hide()
@@ -523,17 +613,35 @@ func (s *uiState) refreshUploadFiles() {
 		return
 	}
 
-	total := int64(0)
-	for _, item := range plan {
-		total += item.Size
-	}
-	s.uploadFilesHeader.SetText(fmt.Sprintf("Файлов к загрузке: %d, общий размер: %s",
-		len(plan), formatSize(uint64(total), false)))
 	s.uploadFilesDestLbl.SetText("Куда: " + destination)
 	s.uploadFilesEmpty.Hide()
 	s.uploadFilesList.Show()
+	s.updateUploadFilesSummary(plan, destination, selection)
 	s.uploadFilesList.Refresh()
 	s.uploadFilesList.ScrollToTop()
+}
+
+func (s *uiState) updateUploadFilesSummary(plan []runner.PlannedUpload, destination string, selection *uploadSelection) {
+	if len(plan) == 0 {
+		s.uploadFilesHeader.SetText("Файлы загрузки")
+		s.uploadFilesDestLbl.SetText("")
+		return
+	}
+	selected := 0
+	total := int64(0)
+	for _, item := range plan {
+		include := true
+		if selection != nil {
+			include, _ = selection.snapshot(item.LocalPath)
+		}
+		if include {
+			selected++
+			total += item.Size
+		}
+	}
+	s.uploadFilesHeader.SetText(fmt.Sprintf("Отмечено к загрузке: %d из %d файлов, %s",
+		selected, len(plan), formatSize(uint64(total), false)))
+	s.uploadFilesDestLbl.SetText("Куда: " + destination)
 }
 
 func (s *uiState) selectTransfer(id int) {
@@ -584,6 +692,17 @@ func (s *uiState) updateTransferProgress(taskID int, progress terabox.DownloadPr
 		}
 		task := &s.transfers[transferIndex]
 		fileName := path.Base(progress.RemotePath)
+		if task.uploadSelection != nil && progress.RemotePath != "" {
+			fileName = filepath.Base(progress.RemotePath)
+			fileStatus := "Загружается"
+			if progress.Finished {
+				fileStatus = "Ошибка"
+				if progress.Succeeded {
+					fileStatus = "Готово"
+				}
+			}
+			task.uploadSelection.finish(progress.RemotePath, fileStatus)
+		}
 		if progress.Finished && progress.RemotePath != "" {
 			status := "Завершено"
 			if !progress.Succeeded {
@@ -745,14 +864,14 @@ func (s *uiState) disableSelectionActions() {
 }
 
 func (s *uiState) runAction(title string, action func() error, after func()) {
-	s.runTrackedAction(title, "", nil, nil, "", func(int) error { return action() }, after, false)
+	s.runTrackedAction(title, "", nil, nil, "", nil, func(int) error { return action() }, after, false)
 }
 
-func (s *uiState) runTransfer(title, fileName string, cancel context.CancelFunc, plan []runner.PlannedUpload, destination string, action func(int) error, after func()) {
-	s.runTrackedAction(title, fileName, cancel, plan, destination, action, after, true)
+func (s *uiState) runTransfer(title, fileName string, cancel context.CancelFunc, plan []runner.PlannedUpload, destination string, selection *uploadSelection, action func(int) error, after func()) {
+	s.runTrackedAction(title, fileName, cancel, plan, destination, selection, action, after, true)
 }
 
-func (s *uiState) runTrackedAction(title, fileName string, cancel context.CancelFunc, plan []runner.PlannedUpload, destination string, action func(int) error, after func(), transfer bool) {
+func (s *uiState) runTrackedAction(title, fileName string, cancel context.CancelFunc, plan []runner.PlannedUpload, destination string, selection *uploadSelection, action func(int) error, after func(), transfer bool) {
 	if !transfer {
 		if s.busy {
 			if cancel != nil {
@@ -765,7 +884,7 @@ func (s *uiState) runTrackedAction(title, fileName string, cancel context.Cancel
 	s.status.SetText(title + "…")
 	op := operation{
 		started: time.Now(), title: title, fileName: fileName, status: "Выполняется", cancel: cancel,
-		uploadPlan: plan, uploadDestination: destination,
+		uploadPlan: plan, uploadDestination: destination, uploadSelection: selection,
 	}
 	s.history = append(s.history, op)
 	historyIndex := len(s.history) - 1
@@ -1075,6 +1194,7 @@ func (s *uiState) beginUpload(planned []runner.PlannedUpload, destination, selec
 	if len(planned) == 0 {
 		return
 	}
+	selection := newUploadSelection(planned)
 
 	taskName := selectionName
 	if len(planned) > 1 {
@@ -1082,10 +1202,20 @@ func (s *uiState) beginUpload(planned []runner.PlannedUpload, destination, selec
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	s.runTransfer("Загрузка", taskName, cancel, planned, destination, func(taskID int) error {
+	s.showOperations()
+	s.operationsTabs.SelectIndex(0)
+	s.runTransfer("Загрузка", taskName, cancel, planned, destination, selection, func(taskID int) error {
 		return runner.UploadPlanned(ctx, s.client, planned,
 			&terabox.UploadOptions{
-				MaxConcurrency: 5,
+				MaxConcurrency:  5,
+				SequentialFiles: true,
+				ShouldUpload: func(file terabox.UploadFile) bool {
+					selected := selection.claim(file)
+					if selected {
+						fyne.Do(func() { s.refreshUploadFiles() })
+					}
+					return selected
+				},
 				OnProgress: func(progress terabox.DownloadProgress) {
 					s.updateTransferProgress(taskID, progress)
 				},
