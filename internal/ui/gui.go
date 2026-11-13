@@ -20,7 +20,6 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/storage"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 )
@@ -49,7 +48,18 @@ type uiState struct {
 	nextTransferID  int
 	downloadRunning bool
 	busy            bool
+	preparingUpload bool
 	searching       bool
+
+	selectedTransferID int
+	uploadFilesIndex   int
+	uploadFiles        []runner.PlannedUpload
+	uploadFilesDest    string
+	uploadFilesFor     int
+	uploadFilesHeader  *widget.Label
+	uploadFilesDestLbl *widget.Label
+	uploadFilesEmpty   *widget.Label
+	uploadFilesList    *widget.List
 
 	list           *widget.List
 	pathButton     *widget.Button
@@ -82,6 +92,9 @@ type operation struct {
 	hasPercent   bool
 	cancel       context.CancelFunc
 	historyIndex int
+
+	uploadPlan        []runner.PlannedUpload
+	uploadDestination string
 }
 
 type downloadJob struct {
@@ -165,7 +178,7 @@ func Run() {
 }
 
 func newUIState(a fyne.App, w fyne.Window, client *terabox.Client) *uiState {
-	return &uiState{app: a, window: w, client: client}
+	return &uiState{app: a, window: w, client: client, selectedTransferID: -1, uploadFilesIndex: -1, uploadFilesFor: -1}
 }
 
 func (s *uiState) build() fyne.CanvasObject {
@@ -339,6 +352,19 @@ func (s *uiState) buildOperationsPage() fyne.CanvasObject {
 			}
 		},
 	)
+	s.downloadsList.OnSelected = func(id widget.ListItemID) {
+		if int(id) < 0 || int(id) >= len(s.transfers) {
+			return
+		}
+		s.selectedTransferID = s.transfers[id].id
+		s.uploadFilesIndex = int(id)
+		s.refreshUploadFiles()
+	}
+	s.downloadsList.OnUnselected = func(widget.ListItemID) {
+		s.selectedTransferID = -1
+		s.uploadFilesIndex = -1
+		s.refreshUploadFiles()
+	}
 	s.historyList = widget.NewList(
 		func() int { return len(s.history) },
 		func() fyne.CanvasObject { return widget.NewLabel("") },
@@ -353,12 +379,48 @@ func (s *uiState) buildOperationsPage() fyne.CanvasObject {
 	s.downloadsEmpty.Alignment = fyne.TextAlignCenter
 	s.historyEmpty = widget.NewLabel("История пока пуста")
 	s.historyEmpty.Alignment = fyne.TextAlignCenter
+
+	s.uploadFilesHeader = widget.NewLabelWithStyle("Файлы загрузки", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	s.uploadFilesDestLbl = widget.NewLabel("")
+	s.uploadFilesDestLbl.Truncation = fyne.TextTruncateEllipsis
+	s.uploadFilesEmpty = widget.NewLabel("Выберите загрузку в списке выше — здесь появится список файлов")
+	s.uploadFilesEmpty.Alignment = fyne.TextAlignCenter
+	s.uploadFilesList = widget.NewList(
+		func() int { return len(s.uploadFiles) },
+		func() fyne.CanvasObject {
+			name := widget.NewLabel("")
+			name.Truncation = fyne.TextTruncateEllipsis
+			size := widget.NewLabel("")
+			size.Alignment = fyne.TextAlignTrailing
+			return container.NewBorder(nil, nil, nil, size, name)
+		},
+		func(id widget.ListItemID, obj fyne.CanvasObject) {
+			if int(id) < 0 || int(id) >= len(s.uploadFiles) {
+				return
+			}
+			item := s.uploadFiles[id]
+			row := obj.(*fyne.Container)
+			row.Objects[0].(*widget.Label).SetText(uploadRelativePath(item, s.uploadFilesDest))
+			row.Objects[1].(*widget.Label).SetText(formatSize(uint64(item.Size), false))
+		},
+	)
+	uploadFilesPane := container.NewBorder(
+		container.NewVBox(s.uploadFilesHeader, s.uploadFilesDestLbl, widget.NewSeparator()),
+		nil, nil, nil,
+		container.NewStack(s.uploadFilesList, container.NewCenter(s.uploadFilesEmpty)),
+	)
+	downloadsContent := container.NewStack(s.downloadsList, container.NewCenter(s.downloadsEmpty))
+	downloadsSplit := container.NewVSplit(downloadsContent, uploadFilesPane)
+	downloadsSplit.Offset = 0.55
+
 	s.operationsTabs = container.NewAppTabs(
-		container.NewTabItem("Загрузки", container.NewStack(s.downloadsList, container.NewCenter(s.downloadsEmpty))),
+		container.NewTabItem("Загрузки", downloadsSplit),
 		container.NewTabItem("История", container.NewStack(s.historyList, container.NewCenter(s.historyEmpty))),
 	)
 	s.downloadsList.Hide()
 	s.historyList.Hide()
+	s.uploadFilesList.Hide()
+	s.refreshUploadFiles()
 	return s.operationsTabs
 }
 
@@ -394,6 +456,7 @@ func (s *uiState) refreshOperationLists() {
 			s.historyList.Refresh()
 		}
 	}
+	s.refreshUploadFiles()
 	active := 0
 	for _, transfer := range s.transfers {
 		if transfer.status == "Выполняется" {
@@ -414,6 +477,72 @@ func (s *uiState) transferIndex(id int) int {
 		}
 	}
 	return -1
+}
+
+// refreshUploadFiles shows the pending files of the selected transfer under
+// the transfers list. It is called on every progress tick, so it recomputes
+// the list only when the selected transfer actually changes.
+func (s *uiState) refreshUploadFiles() {
+	if s.uploadFilesList == nil {
+		return
+	}
+
+	idx := s.transferIndex(s.selectedTransferID)
+	if s.selectedTransferID != -1 && idx < 0 {
+		// The selected transfer has finished or was canceled.
+		s.selectedTransferID = -1
+		s.uploadFilesIndex = -1
+		s.downloadsList.UnselectAll()
+	}
+
+	if idx >= 0 && idx != s.uploadFilesIndex {
+		// Rows above the selected one were removed; re-select it by index.
+		s.uploadFilesIndex = idx
+		s.downloadsList.Select(widget.ListItemID(idx))
+		return
+	}
+
+	var plan []runner.PlannedUpload
+	destination := ""
+	if idx >= 0 {
+		plan = s.transfers[idx].uploadPlan
+		destination = s.transfers[idx].uploadDestination
+	}
+	if s.selectedTransferID == s.uploadFilesFor && destination == s.uploadFilesDest {
+		return
+	}
+	s.uploadFilesFor = s.selectedTransferID
+	s.uploadFiles = plan
+	s.uploadFilesDest = destination
+
+	if len(plan) == 0 {
+		s.uploadFilesList.Hide()
+		s.uploadFilesEmpty.Show()
+		s.uploadFilesHeader.SetText("Файлы загрузки")
+		s.uploadFilesDestLbl.SetText("")
+		return
+	}
+
+	total := int64(0)
+	for _, item := range plan {
+		total += item.Size
+	}
+	s.uploadFilesHeader.SetText(fmt.Sprintf("Файлов к загрузке: %d, общий размер: %s",
+		len(plan), formatSize(uint64(total), false)))
+	s.uploadFilesDestLbl.SetText("Куда: " + destination)
+	s.uploadFilesEmpty.Hide()
+	s.uploadFilesList.Show()
+	s.uploadFilesList.Refresh()
+	s.uploadFilesList.ScrollToTop()
+}
+
+func (s *uiState) selectTransfer(id int) {
+	if s.downloadsList == nil {
+		return
+	}
+	if idx := s.transferIndex(id); idx >= 0 {
+		s.downloadsList.Select(widget.ListItemID(idx))
+	}
 }
 
 func (s *uiState) removeDownloadJob(id int) {
@@ -616,23 +745,28 @@ func (s *uiState) disableSelectionActions() {
 }
 
 func (s *uiState) runAction(title string, action func() error, after func()) {
-	s.runTrackedAction(title, "", nil, func(int) error { return action() }, after, false)
+	s.runTrackedAction(title, "", nil, nil, "", func(int) error { return action() }, after, false)
 }
 
-func (s *uiState) runTransfer(title, fileName string, cancel context.CancelFunc, action func(int) error, after func()) {
-	s.runTrackedAction(title, fileName, cancel, action, after, true)
+func (s *uiState) runTransfer(title, fileName string, cancel context.CancelFunc, plan []runner.PlannedUpload, destination string, action func(int) error, after func()) {
+	s.runTrackedAction(title, fileName, cancel, plan, destination, action, after, true)
 }
 
-func (s *uiState) runTrackedAction(title, fileName string, cancel context.CancelFunc, action func(int) error, after func(), transfer bool) {
-	if s.busy {
-		if cancel != nil {
-			cancel()
+func (s *uiState) runTrackedAction(title, fileName string, cancel context.CancelFunc, plan []runner.PlannedUpload, destination string, action func(int) error, after func(), transfer bool) {
+	if !transfer {
+		if s.busy {
+			if cancel != nil {
+				cancel()
+			}
+			return
 		}
-		return
+		s.busy = true
 	}
-	s.busy = true
 	s.status.SetText(title + "…")
-	op := operation{started: time.Now(), title: title, fileName: fileName, status: "Выполняется", cancel: cancel}
+	op := operation{
+		started: time.Now(), title: title, fileName: fileName, status: "Выполняется", cancel: cancel,
+		uploadPlan: plan, uploadDestination: destination,
+	}
 	s.history = append(s.history, op)
 	historyIndex := len(s.history) - 1
 	op.historyIndex = historyIndex
@@ -645,13 +779,14 @@ func (s *uiState) runTrackedAction(title, fileName string, cancel context.Cancel
 		op.historyIndex = historyIndex
 		s.transfers = append(s.transfers, op)
 		transferID = op.id
-		s.showOperations()
-		s.operationsTabs.SelectIndex(0)
 	} else {
 		progress = dialog.NewProgressInfinite(title, "Выполняется операция…", s.window)
 		progress.Show()
 	}
 	s.refreshOperationLists()
+	if transfer && len(plan) > 0 {
+		s.selectTransfer(transferID)
+	}
 	go func() {
 		err := action(transferID)
 		fyne.Do(func() {
@@ -690,7 +825,7 @@ func (s *uiState) enqueueDownload(item *terabox.Item, destination string) {
 }
 
 func (s *uiState) startNextDownload() {
-	if s.busy || s.downloadRunning || len(s.downloadQueue) == 0 {
+	if s.downloadRunning || len(s.downloadQueue) == 0 {
 		return
 	}
 	job := s.downloadQueue[0]
@@ -701,7 +836,6 @@ func (s *uiState) startNextDownload() {
 		return
 	}
 	s.downloadRunning = true
-	s.busy = true
 	s.transfers[idx].status = "Выполняется"
 	s.history[s.transfers[idx].historyIndex].status = "Выполняется"
 	s.status.SetText("Скачивание: " + job.fileName + "…")
@@ -721,7 +855,6 @@ func (s *uiState) startNextDownload() {
 }
 
 func (s *uiState) finishDownload(job downloadJob, err error) {
-	s.busy = false
 	s.downloadRunning = false
 	status := "Готово"
 	if err != nil {
@@ -750,7 +883,9 @@ func (s *uiState) finishDownload(job downloadJob, err error) {
 }
 
 func (s *uiState) finishAction(title string, err error, after func(), historyIndex, transferID int) {
-	s.busy = false
+	if transferID < 0 {
+		s.busy = false
+	}
 	status := "Готово"
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -886,43 +1021,69 @@ func (s *uiState) upload() {
 }
 
 func (s *uiState) openUploadFilePicker() {
-	picker := dialog.NewFileOpen(func(reader fyne.URIReadCloser, err error) {
-		if err != nil {
-			dialog.ShowError(err, s.window)
-			return
-		}
-		if reader == nil {
-			return
-		}
-		localFile := localPath(reader.URI())
-		_ = reader.Close()
-		s.startUpload(localFile)
-	}, s.window)
-	picker.Resize(fyne.NewSize(900, 650))
-	picker.Show()
+	s.openPathPicker(pickFiles)
 }
 
 func (s *uiState) openUploadFolderPicker() {
-	picker := dialog.NewFolderOpen(func(folder fyne.ListableURI, err error) {
-		if err != nil {
-			dialog.ShowError(err, s.window)
-			return
-		}
-		if folder == nil {
-			return
-		}
-		s.startUpload(localPath(folder))
-	}, s.window)
-	picker.Resize(fyne.NewSize(900, 650))
+	s.openPathPicker(pickFolders)
+}
+
+func (s *uiState) openPathPicker(mode pathPickerMode) {
+	startDir := s.app.Preferences().String("uploadFolder")
+	if startDir == "" {
+		startDir = s.downloadDir
+	}
+	picker := newPathPicker(s.window, startDir, mode, func(paths []string) {
+		s.app.Preferences().SetString("uploadFolder", filepath.Dir(paths[0]))
+		s.startUpload(paths)
+	})
 	picker.Show()
 }
 
-func (s *uiState) startUpload(localPath string) {
+// startUpload expands the selected files and folders in the background so the
+// exact list of files to upload can be shown before the transfer starts.
+func (s *uiState) startUpload(localPaths []string) {
+	if len(localPaths) == 0 || s.preparingUpload || s.client == nil {
+		return
+	}
+	s.preparingUpload = true
+
 	destination := s.client.GetCwd()
-	name := filepath.Base(filepath.Clean(localPath))
+	selectionName := filepath.Base(filepath.Clean(localPaths[0]))
+	if len(localPaths) > 1 {
+		selectionName = fmt.Sprintf("%s (+%d)", selectionName, len(localPaths)-1)
+	}
+
+	progress := dialog.NewProgressInfinite("Загрузка", "Подготовка списка файлов…", s.window)
+	progress.Show()
+
+	go func() {
+		planned, err := runner.PlanUpload(context.Background(), localPaths, destination)
+		fyne.Do(func() {
+			s.preparingUpload = false
+			progress.Hide()
+			if err != nil {
+				dialog.ShowError(err, s.window)
+				return
+			}
+			s.beginUpload(planned, destination, selectionName)
+		})
+	}()
+}
+
+func (s *uiState) beginUpload(planned []runner.PlannedUpload, destination, selectionName string) {
+	if len(planned) == 0 {
+		return
+	}
+
+	taskName := selectionName
+	if len(planned) > 1 {
+		taskName = fmt.Sprintf("%s, файлов: %d", selectionName, len(planned))
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
-	s.runTransfer("Загрузка", name, cancel, func(taskID int) error {
-		return runner.Upload(ctx, s.client, []string{localPath}, destination,
+	s.runTransfer("Загрузка", taskName, cancel, planned, destination, func(taskID int) error {
+		return runner.UploadPlanned(ctx, s.client, planned,
 			&terabox.UploadOptions{
 				MaxConcurrency: 5,
 				OnProgress: func(progress terabox.DownloadProgress) {
@@ -932,29 +1093,28 @@ func (s *uiState) startUpload(localPath string) {
 	}, s.refresh)
 }
 
+func uploadRelativePath(item runner.PlannedUpload, destination string) string {
+	remote := path.Join(item.RemoteDir, item.FileName)
+	prefix := strings.TrimSuffix(destination, "/") + "/"
+	if relative := strings.TrimPrefix(remote, prefix); relative != remote {
+		return relative
+	}
+	return remote
+}
+
 func (s *uiState) download() {
 	if s.selected == nil {
 		return
 	}
 	item := s.selected
-	picker := dialog.NewFolderOpen(func(folder fyne.ListableURI, err error) {
-		if err != nil {
-			dialog.ShowError(err, s.window)
+	picker := newPathPicker(s.window, s.downloadDir, pickDownloadFolder, func(paths []string) {
+		if len(paths) == 0 {
 			return
 		}
-		if folder == nil {
-			return
-		}
-		destination := localPath(folder)
+		destination := paths[0]
 		s.downloadDir = destination
 		s.enqueueDownload(item, destination)
-	}, s.window)
-	if s.downloadDir != "" {
-		if location, err := storage.ListerForURI(storage.NewFileURI(s.downloadDir)); err == nil {
-			picker.SetLocation(location)
-		}
-	}
-	picker.Resize(fyne.NewSize(900, 650))
+	})
 	picker.Show()
 }
 
@@ -971,11 +1131,11 @@ func (s *uiState) transferSelected(title string, move bool) {
 		return
 	}
 	item := s.selected
-	dialog.NewEntryDialog(title, "Папка назначения", func(destination string) {
-		destination = strings.TrimSpace(destination)
-		if destination == "" {
-			return
-		}
+	action := "Копировать"
+	if move {
+		action = "Переместить"
+	}
+	picker := newRemoteDirPicker(s.window, s.client, path.Dir(item.Path), title, action, func(destination string) {
 		s.runAction(title+": "+item.Name, func() error {
 			var ok bool
 			var err error
@@ -992,7 +1152,8 @@ func (s *uiState) transferSelected(title string, move bool) {
 			}
 			return nil
 		}, s.refresh)
-	}, s.window).Show()
+	})
+	picker.Show()
 }
 
 func (s *uiState) renameSelected() {
