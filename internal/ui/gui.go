@@ -15,7 +15,7 @@ import (
 	"tbc/internal/runner"
 	"tbc/internal/terabox"
 	"tbc/internal/util"
-
+	"tbc/build/icon"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
 	"fyne.io/fyne/v2/canvas"
@@ -212,7 +212,7 @@ func Run() {
 		widget.NewActivity(),
 		widget.NewLabel("Подключение к TeraBox…"),
 	)))
-	w.SetIcon(util.ResourceIconPng)
+	w.SetIcon(icon.ResourceIconPng)
 	w.Show()
 
 	go func() {
