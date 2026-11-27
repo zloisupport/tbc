@@ -19,7 +19,7 @@ const (
 var app = &cli.Command{
 	Name:    CliName,
 	Authors: []any{"SHA-5010"},
-	Usage:   "TeraBox CLI client\n   Run without arguments to open the GUI; use `tbc repl` for interactive mode.",
+	Usage:   "TeraBox CLI client\n   Use `tbc repl` for interactive mode; the GUI is the separate tbc-gui program.",
 	CommandNotFound: func(ctx context.Context, c *cli.Command, s string) {
 		cli.ShowAppHelpAndExit(c, 3)
 	},

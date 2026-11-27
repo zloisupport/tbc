@@ -19,6 +19,39 @@ type Item struct {
 	Path     string `json:"path"`
 	Size     uint   `json:"size"`
 	FileId   uint64 `json:"fs_id"`
+	// Category is the server-side file kind: 1 video, 2 audio, 3 image,
+	// 4 document, 5 application, 6 other, 7 torrent.
+	Category int    `json:"category"`
+	Thumbs   Thumbs `json:"thumbs"`
+}
+
+// File categories reported by the list and search APIs.
+const (
+	CategoryVideo = 1
+	CategoryImage = 3
+)
+
+// Thumbs holds preview URLs the server generates for images and videos.
+// They are returned only when the request carries web=1.
+type Thumbs struct {
+	Icon string `json:"icon"`
+	URL1 string `json:"url1"`
+	URL2 string `json:"url2"`
+	URL3 string `json:"url3"`
+}
+
+// ThumbnailURL returns the smallest available preview URL, or "" when the
+// item has none (folders, other file kinds, previews not generated yet).
+func (i *Item) ThumbnailURL() string {
+	if i == nil || i.IsDir != 0 {
+		return ""
+	}
+	for _, u := range []string{i.Thumbs.URL1, i.Thumbs.Icon, i.Thumbs.URL2, i.Thumbs.URL3} {
+		if u != "" {
+			return u
+		}
+	}
+	return ""
 }
 
 type OrderType string
@@ -65,6 +98,7 @@ func (c *Client) List(opts ListOptions) ([]*Item, error) {
 				"desc":    desc,
 				"num":     "100",
 				"page":    fmt.Sprintf("%d", page),
+				"web":     "1",
 			}).
 			Get("/api/list"))
 		if err != nil {
@@ -135,6 +169,7 @@ func (c *Client) Search(opts SearchOptions) ([]Item, error) {
 		"page":      "1",
 		"recursion": "1",
 		"key":       keyword,
+		"web":       "1",
 	}
 
 	if opts.NoRecursion {

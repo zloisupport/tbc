@@ -12,7 +12,7 @@
 - **Привычный Unix-подход**: знакомые команды `ls`, `cp`, `mv`, `rm`.
 - **Богатый вывод**: команда `ls` поддерживает ANSI-цвета и сеточное отображение с автоматической подстройкой под ширину терминала.
 - **Экономия памяти**: потоковая обработка сводит потребление памяти к минимуму даже при загрузке и скачивании больших файлов.
-- **Графический интерфейс и CLI**: запуск без аргументов открывает окно, команды CLI запускаются напрямую, REPL доступен через `tbc repl`.
+- **GUI и CLI — отдельные программы**: `tbc` — консольный клиент (REPL через `tbc repl`), `tbc-gui` — окно файлового менеджера. Каждую можно собрать и распространять без другой.
 - **Индикатор прогресса**: наглядная полоса прогресса при передаче файлов.
 
 ## 📦 Установка
@@ -27,8 +27,29 @@
 ```bash
 git clone https://github.com/yourusername/tbc.git
 cd tbc
-go build -o tbc.exe ./cmd/tbc
+
+# Только CLI (компилятор C не нужен)
+CGO_ENABLED=0 go build -o tbc ./cmd/tbc
+
+# Только GUI (Fyne требует cgo: gcc; в Linux ещё libgl1-mesa-dev xorg-dev)
+CGO_ENABLED=1 go build -o tbc-gui ./cmd/tbc-gui
 ```
+
+Или скриптами сборки, которые принимают необязательную цель (по умолчанию `all`):
+
+```bash
+./build_linux.sh            # tbc и tbc-gui
+./build_linux.sh cli        # только tbc
+./build_linux.sh gui        # только tbc-gui
+```
+
+```powershell
+.\build_windows.ps1                # tbc.exe и tbc-gui.exe
+.\build_windows.ps1 -Target cli    # только tbc.exe
+.\build_windows.ps1 -Target gui    # только tbc-gui.exe (без окна консоли)
+```
+
+Скрипт для Windows встраивает иконку и сведения о версии, поэтому ему нужен `goversioninfo` (`go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest`).
 
 ## 🚀 Использование
 
@@ -79,7 +100,7 @@ tbc> -u https://dm.terabox.com ls
 ```text
 NAME:
    tbc - TeraBox CLI client
-            Run without arguments to open the GUI; use `tbc repl` for interactive mode.
+            Use `tbc repl` for interactive mode; the GUI is the separate tbc-gui program.
 
 USAGE:
    tbc [global options] [command [command options]]
@@ -132,7 +153,7 @@ tbc put local_file.txt /remote/dir
 ```
 
 #### Интерактивный режим
-Запустите без аргументов, чтобы открыть графический интерфейс. Команды CLI запускаются напрямую, интерактивный режим REPL — через `repl`.
+Интерактивный режим REPL запускается через `tbc repl`. Графический интерфейс — отдельная программа `tbc-gui`.
 
 ```bash
 $ ./tbc.exe repl

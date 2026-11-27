@@ -12,7 +12,7 @@ It supports `ls`-like file listing, memory-efficient split upload/download, and 
 - **Unix-like Experience**: Familiar commands like `ls`, `cp`, `mv`, `rm`.
 - **Rich Display**: `ls` command supports ANSI colors and grid display, automatically adjusting to terminal width.
 - **Memory Efficient**: Implements streaming processing to minimize memory usage even during large file uploads/downloads.
-- **GUI and CLI**: Run without arguments to open the window, invoke CLI commands directly, or use `tbc repl` for the interactive shell.
+- **GUI and CLI as separate programs**: `tbc` is the command-line client (with `tbc repl` for the interactive shell), `tbc-gui` is the desktop window. Each can be built and shipped without the other.
 - **Progress Bar**: Visual progress bar for transfers.
 
 ## 📦 Installation
@@ -27,8 +27,29 @@ Requires Go 1.24 or higher.
 ```bash
 git clone https://github.com/yourusername/tbc.git
 cd tbc
-go build -o tbc.exe ./cmd/tbc
+
+# CLI only (no C compiler needed)
+CGO_ENABLED=0 go build -o tbc ./cmd/tbc
+
+# GUI only (Fyne needs cgo: gcc; on Linux also libgl1-mesa-dev xorg-dev)
+CGO_ENABLED=1 go build -o tbc-gui ./cmd/tbc-gui
 ```
+
+Or use the build scripts, which take an optional target (`all` by default):
+
+```bash
+./build_linux.sh            # tbc and tbc-gui
+./build_linux.sh cli        # tbc only
+./build_linux.sh gui        # tbc-gui only
+```
+
+```powershell
+.\build_windows.ps1                # tbc.exe and tbc-gui.exe
+.\build_windows.ps1 -Target cli    # tbc.exe only
+.\build_windows.ps1 -Target gui    # tbc-gui.exe only (no console window)
+```
+
+The Windows script embeds the icon and version info, so it needs `goversioninfo` (`go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest`).
 
 ## 🚀 Usage
 
@@ -79,7 +100,7 @@ The value is resolved in this order: `--base-url`/`-u` → `TERABOX_BASE_URL` en
 ```text
 NAME:
    tbc - TeraBox CLI client
-            Run without arguments to open the GUI; use `tbc repl` for interactive mode.
+            Use `tbc repl` for interactive mode; the GUI is the separate tbc-gui program.
 
 USAGE:
    tbc [global options] [command [command options]]
@@ -132,10 +153,10 @@ tbc put local_file.txt /remote/dir
 ```
 
 #### Interactive Mode
-Run without arguments to open the GUI; use `tbc repl` for interactive mode.
+Use `tbc repl` for the interactive shell. The desktop window is the separate `tbc-gui` program.
 
 ```bash
-$ ./tbc.exe
+$ ./tbc.exe repl
 tbc> ls -l
 ... (file list) ...
 tbc> get video.mp4

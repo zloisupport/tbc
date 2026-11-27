@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"tbc/assets"
 	"tbc/internal/runner"
 	"tbc/internal/terabox"
 	"tbc/internal/util"
@@ -21,6 +22,7 @@ import (
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 )
@@ -38,9 +40,12 @@ type uiState struct {
 	app             fyne.App
 	window          fyne.Window
 	client          *terabox.Client
+	thumbs          *thumbnailCache
+	settings        *guiSettings
 	downloadDir     string
 	items           []*terabox.Item
-	selected        *terabox.Item
+	selection       map[string]bool
+	anchor          int
 	back            []string
 	forward         []string
 	history         []operation
@@ -51,6 +56,13 @@ type uiState struct {
 	busy            bool
 	preparingUpload bool
 	searching       bool
+	folderState     folderState
+	retry           func()
+	statePane       *fyne.Container
+	stateImage      *canvas.Image
+	stateTitle      *widget.Label
+	stateDetail     *widget.Label
+	stateRetry      *widget.Button
 
 	selectedTransferID   int
 	uploadFilesIndex     int
@@ -64,7 +76,15 @@ type uiState struct {
 	uploadFilesList      *widget.List
 
 	list            *widget.List
-	pathButton      *widget.Button
+	grid            *widget.GridWrap
+	listHeader      fyne.CanvasObject
+	viewMode        viewMode
+	listViewButton  *widget.Button
+	gridViewButton  *widget.Button
+	backButton      *widget.Button
+	forwardButton   *widget.Button
+	recentButton    *widget.Button
+	breadcrumb      *fyne.Container
 	search          *widget.Entry
 	status          *widget.Label
 	account         *canvas.Text
@@ -72,6 +92,7 @@ type uiState struct {
 	downloadsButton *widget.Button
 	historyButton   *widget.Button
 	openButton      *widget.Button
+	downloadButton  *widget.Button
 	copyButton      *widget.Button
 	moveButton      *widget.Button
 	renameBtn       *widget.Button
@@ -80,13 +101,29 @@ type uiState struct {
 	operationsPage  fyne.CanvasObject
 	historyPage     fyne.CanvasObject
 	downloadsList   *widget.List
+	uploadsList     *widget.List
+	uploadsEmpty    *widget.Label
+	transferTabs    *container.AppTabs
+	downloadsTab    *container.TabItem
+	uploadsTab      *container.TabItem
 	historyList     *widget.List
 	downloadsEmpty  *widget.Label
 	historyEmpty    *widget.Label
 }
 
+// transferKind tells which tab of the transfers page shows an operation.
+type transferKind int
+
+const (
+	// transferDownload copies files from TeraBox to this computer.
+	transferDownload transferKind = iota
+	// transferUpload copies files from this computer to TeraBox.
+	transferUpload
+)
+
 type operation struct {
 	id           int
+	kind         transferKind
 	started      time.Time
 	title        string
 	fileName     string
@@ -165,29 +202,58 @@ type downloadJob struct {
 	cancel      context.CancelFunc
 }
 
+// fileRow is one entry of the list or one tile of the grid. It draws its
+// own selection background, because the drive page supports selecting
+// several items while widget.List and widget.GridWrap select only one.
 type fileRow struct {
 	widget.BaseWidget
 	content     fyne.CanvasObject
+	background  *canvas.Rectangle
 	id          widget.ListItemID
 	lastID      widget.ListItemID
 	lastTap     time.Time
-	onTap       func(widget.ListItemID)
+	modifier    fyne.KeyModifier
+	onTap       func(widget.ListItemID, fyne.KeyModifier)
 	onDoubleTap func(widget.ListItemID)
 }
 
-func newFileRow(content fyne.CanvasObject, onTap, onDoubleTap func(widget.ListItemID)) *fileRow {
+var _ desktop.Mouseable = (*fileRow)(nil)
+
+func newFileRow(content fyne.CanvasObject, onTap func(widget.ListItemID, fyne.KeyModifier), onDoubleTap func(widget.ListItemID)) *fileRow {
 	r := &fileRow{content: content, onTap: onTap, onDoubleTap: onDoubleTap}
+	r.background = canvas.NewRectangle(color.Transparent)
+	r.background.CornerRadius = theme.SelectionRadiusSize()
 	r.ExtendBaseWidget(r)
 	return r
 }
 
 func (r *fileRow) CreateRenderer() fyne.WidgetRenderer {
-	return widget.NewSimpleRenderer(r.content)
+	return widget.NewSimpleRenderer(container.NewStack(r.background, r.content))
 }
 
+func (r *fileRow) setSelected(selected bool) {
+	var fill color.Color = color.Transparent
+	if selected {
+		fill = theme.Color(theme.ColorNameSelection)
+	}
+	if r.background.FillColor != fill {
+		r.background.FillColor = fill
+		r.background.Refresh()
+	}
+}
+
+// MouseDown records the keyboard modifiers of the click; Tapped follows it.
+func (r *fileRow) MouseDown(ev *desktop.MouseEvent) {
+	r.modifier = ev.Modifier
+}
+
+func (r *fileRow) MouseUp(*desktop.MouseEvent) {}
+
 func (r *fileRow) Tapped(*fyne.PointEvent) {
+	mod := r.modifier
+	r.modifier = 0
 	now := time.Now()
-	if r.id == r.lastID && now.Sub(r.lastTap) <= 500*time.Millisecond {
+	if mod == 0 && r.id == r.lastID && now.Sub(r.lastTap) <= 500*time.Millisecond {
 		r.lastTap = time.Time{}
 		if r.onDoubleTap != nil {
 			r.onDoubleTap(r.id)
@@ -197,7 +263,7 @@ func (r *fileRow) Tapped(*fyne.PointEvent) {
 	r.lastID = r.id
 	r.lastTap = now
 	if r.onTap != nil {
-		r.onTap(r.id)
+		r.onTap(r.id, mod)
 	}
 }
 
@@ -206,38 +272,101 @@ func (r *fileRow) Tapped(*fyne.PointEvent) {
 func Run() {
 	a := app.New()
 
+	a.SetIcon(icon.ResourceIconPng)
+
 	w := a.NewWindow("TeraBox — tbc")
 	w.Resize(fyne.NewSize(1100, 720))
-	w.SetContent(container.NewCenter(container.NewVBox(
-		widget.NewActivity(),
-		widget.NewLabel("Подключение к TeraBox…"),
-	)))
 	w.SetIcon(icon.ResourceIconPng)
-	w.Show()
+	w.SetMaster()
+	w.SetContent(container.NewCenter(widget.NewLabel("Не удалось подключиться к TeraBox")))
+
+	splash := newSplashScreen(a)
+	splash.Show()
 
 	go func() {
+		var client *terabox.Client
 		cookie, err := util.GetCookie("")
-		if err != nil {
-			fyne.Do(func() { dialog.ShowError(err, w) })
-			return
+		if err == nil {
+			client, err = terabox.NewClientWithBaseURL(cookie, "", nil)
 		}
-		client, err := terabox.NewClientWithBaseURL(cookie, "", nil)
-		if err != nil {
-			fyne.Do(func() { dialog.ShowError(err, w) })
-			return
-		}
+		// Keep the splash up for a moment even if the connection is quick.
+		var wait time.Duration
+		fyne.DoAndWait(func() { wait = splash.remaining() })
+		time.Sleep(wait)
 		fyne.Do(func() {
+			// Show the main window before closing the splash, so the app
+			// never has no open windows.
+			w.Show()
+			splash.Close()
+			if err != nil {
+				dialog.ShowError(err, w)
+				return
+			}
 			s := newUIState(a, w, client)
+			s.useSettings(loadGUISettings(defaultSettingsPath()))
 			w.SetContent(s.build())
+			w.SetOnDropped(s.onDropped)
 			s.refresh()
 			s.loadAccount()
 		})
 	}()
-	w.ShowAndRun()
+	a.Run()
 }
 
 func newUIState(a fyne.App, w fyne.Window, client *terabox.Client) *uiState {
-	return &uiState{app: a, window: w, client: client, selectedTransferID: -1, uploadFilesIndex: -1, uploadFilesFor: -1}
+	s := &uiState{app: a, window: w, client: client, settings: &guiSettings{}, selectedTransferID: -1, uploadFilesIndex: -1, uploadFilesFor: -1, anchor: -1}
+	if client != nil {
+		s.thumbs = newThumbnailCache(client.FetchThumbnail, func(fileID uint64) {
+			fyne.Do(func() { s.refreshThumbnail(fileID) })
+		})
+	}
+	return s
+}
+
+// refreshThumbnail redraws the rows of the current listing that show the
+// file whose preview has just been loaded.
+func (s *uiState) refreshThumbnail(fileID uint64) {
+	for i, item := range s.items {
+		if item.FileId != fileID {
+			continue
+		}
+		if s.viewMode == viewGrid && s.grid != nil {
+			s.grid.RefreshItem(i)
+		} else if s.list != nil {
+			s.list.RefreshItem(i)
+		}
+	}
+}
+
+// newThumbnailView builds a fixed square slot of the given size: a theme
+// icon of iconSize in the middle, covered by the preview once it is loaded.
+func newThumbnailView(size, iconSize float32) fyne.CanvasObject {
+	icon := widget.NewIcon(theme.FileIcon())
+	preview := canvas.NewImageFromImage(nil)
+	preview.FillMode = canvas.ImageFillContain
+	preview.ScaleMode = canvas.ImageScaleSmooth
+	preview.Hide()
+	iconSlot := container.NewGridWrap(fyne.NewSize(iconSize, iconSize), icon)
+	return container.NewGridWrap(fyne.NewSize(size, size),
+		container.NewStack(container.NewCenter(iconSlot), preview))
+}
+
+func (s *uiState) updateThumbnailView(view fyne.CanvasObject, item *terabox.Item) {
+	stack := view.(*fyne.Container).Objects[0].(*fyne.Container)
+	iconSlot := stack.Objects[0].(*fyne.Container).Objects[0].(*fyne.Container)
+	icon := iconSlot.Objects[0].(*widget.Icon)
+	preview := stack.Objects[1].(*canvas.Image)
+	if img := s.thumbs.get(item); img != nil {
+		preview.Image = img
+		preview.Show()
+		preview.Refresh()
+		icon.Hide()
+		return
+	}
+	preview.Image = nil
+	preview.Hide()
+	icon.SetResource(iconFor(item))
+	icon.Show()
 }
 
 func (s *uiState) build() fyne.CanvasObject {
@@ -252,10 +381,10 @@ func (s *uiState) build() fyne.CanvasObject {
 
 	header := s.buildHeader()
 	toolbar := container.NewHBox(
-		toolButton("Обновить", theme.ViewRefreshIcon(), s.refreshFromButton),
 		toolButton("Загрузить", theme.UploadIcon(), s.upload),
-		toolButton("Скачать", theme.DownloadIcon(), s.download),
 	)
+	s.downloadButton = toolButton("Скачать", theme.DownloadIcon(), s.download)
+	toolbar.Add(s.downloadButton)
 	s.openButton = toolButton("Открыть", theme.FolderOpenIcon(), s.openSelected)
 	toolbar.Add(s.openButton)
 	s.copyButton = toolButton("Копировать", theme.ContentCopyIcon(), s.copySelected)
@@ -267,46 +396,25 @@ func (s *uiState) build() fyne.CanvasObject {
 	toolbar.Add(s.renameBtn)
 	toolbar.Add(s.deleteBtn)
 	toolbar.Add(toolButton("Новая папка", theme.FolderNewIcon(), s.makeDirectory))
-	s.disableSelectionActions()
+	toolbar.Add(toolButton("Выделить всё", theme.CheckButtonCheckedIcon(), s.selectAll))
+	s.updateSelectionActions(0)
 
-	s.search = widget.NewEntry()
-	s.search.SetPlaceHolder("Поиск в текущей папке")
-	s.search.OnSubmitted = func(text string) { s.searchFiles(text) }
-	searchButton := widget.NewButtonWithIcon("Найти", theme.SearchIcon(), func() { s.searchFiles(s.search.Text) })
-	clearSearch := widget.NewButton("Сбросить поиск", s.clearSearch)
+	navBar := s.buildNavBar()
 
-	s.pathButton = widget.NewButtonWithIcon("/", theme.HomeIcon(), s.goHome)
-	s.pathButton.Alignment = widget.ButtonAlignLeading
-	backButton := widget.NewButtonWithIcon("", theme.NavigateBackIcon(), s.goBack)
-	forwardButton := widget.NewButtonWithIcon("", theme.NavigateNextIcon(), s.goForward)
-	pathRow := container.NewBorder(nil, nil,
-		container.NewHBox(backButton, forwardButton), nil,
-		s.pathButton,
-	)
-	searchRow := container.NewBorder(nil, nil, nil,
-		container.NewHBox(searchButton, clearSearch), s.search)
-
-	listHeader := container.NewBorder(nil, nil,
+	s.listHeader = container.NewBorder(nil, nil,
 		canvas.NewText("Имя", grey),
 		container.NewGridWithColumns(2, fixedText("Размер"), fixedText("Изменён")), nil)
 	s.list = widget.NewList(
 		func() int { return len(s.items) },
 		func() fyne.CanvasObject {
-			icon := widget.NewIcon(theme.FileIcon())
+			icon := newThumbnailView(thumbnailSize, theme.IconInlineSize())
 			name := widget.NewLabel("")
 			name.Truncation = fyne.TextTruncateEllipsis
 			size := widget.NewLabel("")
 			modified := widget.NewLabel("")
 			content := container.NewBorder(nil, nil, icon,
 				container.NewGridWithColumns(2, size, modified), name)
-			return newFileRow(content, func(id widget.ListItemID) {
-				s.list.Select(id)
-			}, func(id widget.ListItemID) {
-				if int(id) >= 0 && int(id) < len(s.items) && s.items[id].IsDir != 0 {
-					s.list.Select(id)
-					s.openSelected()
-				}
-			})
+			return newFileRow(content, s.clickItem, s.openItem)
 		},
 		func(id widget.ListItemID, obj fyne.CanvasObject) {
 			if int(id) >= len(s.items) {
@@ -316,257 +424,35 @@ func (s *uiState) build() fyne.CanvasObject {
 			fileItem := obj.(*fileRow)
 			fileItem.id = id
 			row := fileItem.content.(*fyne.Container)
-			row.Objects[1].(*widget.Icon).SetResource(iconFor(item))
+			s.updateThumbnailView(row.Objects[1], item)
 			row.Objects[0].(*widget.Label).SetText(item.Name)
 			right := row.Objects[2].(*fyne.Container)
 			right.Objects[0].(*widget.Label).SetText(formatSize(uint64(item.Size), item.IsDir != 0))
 			right.Objects[1].(*widget.Label).SetText(formatTime(item.Modified))
+			fileItem.setSelected(s.isSelected(item))
 			fileItem.Refresh()
 		},
 	)
+	// Keyboard selection in the list (arrows + space) selects a single item.
 	s.list.OnSelected = func(id widget.ListItemID) {
-		if int(id) >= 0 && int(id) < len(s.items) {
-			s.selected = s.items[id]
-			s.enableSelectionActions()
-			s.status.SetText(fmt.Sprintf("Выбрано: %s", s.selected.Name))
-		}
+		s.list.Unselect(id)
+		s.selectOnly(id)
 	}
-	s.list.OnUnselected = func(id widget.ListItemID) {
-		if s.selected != nil && int(id) < len(s.items) && s.items[id] == s.selected {
-			s.selected = nil
-			s.disableSelectionActions()
-		}
-	}
+	s.grid = s.buildGrid()
 
 	s.status = widget.NewLabel("Загрузка списка…")
 	s.drivePage = container.NewBorder(
-		container.NewVBox(toolbar, widget.NewSeparator(), pathRow, searchRow, widget.NewSeparator(), listHeader),
-		s.status, nil, nil, s.list,
+		container.NewVBox(toolbar, navBar, widget.NewSeparator(), s.listHeader),
+		s.status, nil, nil, container.NewStack(newEmptyAreaTapper(s.clearSelection), s.list, s.grid, s.buildFolderStatePane()),
 	)
+	// The saved view mode may already be set; show the matching view.
+	s.updateFolderViews()
+	s.updateViewButtons()
 	s.operationsPage = s.buildOperationsPage()
 	s.operationsPage.Hide()
 	pages := container.NewStack(s.drivePage, s.operationsPage, s.historyPage)
+	s.bindSelectionKeys()
 	return container.NewBorder(header, nil, nil, nil, pages)
-}
-
-func (s *uiState) buildOperationsPage() fyne.CanvasObject {
-	s.downloadsList = widget.NewList(
-		func() int { return len(s.transfers) },
-		func() fyne.CanvasObject {
-			label := widget.NewLabel("")
-			activity := widget.NewProgressBarInfinite()
-			progress := widget.NewProgressBar()
-			cancel := widget.NewButton("Отмена", nil)
-			controls := container.NewBorder(nil, nil, nil, cancel, container.NewVBox(activity, progress))
-			return container.NewVBox(label, controls, widget.NewSeparator())
-		},
-		func(id widget.ListItemID, obj fyne.CanvasObject) {
-			if int(id) < 0 || int(id) >= len(s.transfers) {
-				return
-			}
-			task := s.transfers[id]
-			row := obj.(*fyne.Container)
-			row.Objects[0].(*widget.Label).SetText(formatOperation(task))
-			controls := row.Objects[1].(*fyne.Container)
-			bars := controls.Objects[0].(*fyne.Container)
-			activity := bars.Objects[0].(*widget.ProgressBarInfinite)
-			progress := bars.Objects[1].(*widget.ProgressBar)
-			cancel := controls.Objects[1].(*widget.Button)
-			cancel.OnTapped = func() { s.cancelTransfer(id) }
-			running := task.status == "Выполняется" || task.status == "Отмена…"
-			waiting := task.status == "Ожидает"
-			if running {
-				controls.Show()
-				bars.Show()
-				if task.cancel != nil && task.status == "Выполняется" {
-					cancel.Show()
-					cancel.Enable()
-				} else {
-					cancel.Hide()
-				}
-				if task.hasPercent {
-					activity.Stop()
-					activity.Hide()
-					progress.Show()
-					progress.SetValue(task.percent / 100)
-					progress.TextFormatter = func() string { return fmt.Sprintf("%.0f%%", progress.Value*100) }
-				} else {
-					progress.Hide()
-					activity.Show()
-					activity.Start()
-				}
-			} else if waiting {
-				controls.Show()
-				bars.Hide()
-				activity.Stop()
-				activity.Hide()
-				progress.Hide()
-				cancel.Show()
-				cancel.Enable()
-			} else {
-				controls.Hide()
-				cancel.Hide()
-				cancel.Disable()
-				activity.Stop()
-				activity.Hide()
-				progress.Hide()
-			}
-		},
-	)
-	s.downloadsList.OnSelected = func(id widget.ListItemID) {
-		if int(id) < 0 || int(id) >= len(s.transfers) {
-			return
-		}
-		s.selectedTransferID = s.transfers[id].id
-		s.uploadFilesIndex = int(id)
-		s.refreshUploadFiles()
-	}
-	s.downloadsList.OnUnselected = func(widget.ListItemID) {
-		s.selectedTransferID = -1
-		s.uploadFilesIndex = -1
-		s.refreshUploadFiles()
-	}
-	s.historyList = widget.NewList(
-		func() int { return len(s.history) },
-		func() fyne.CanvasObject { return widget.NewLabel("") },
-		func(id widget.ListItemID, obj fyne.CanvasObject) {
-			if int(id) >= 0 && int(id) < len(s.history) {
-				op := s.history[id]
-				obj.(*widget.Label).SetText(formatOperation(op))
-			}
-		},
-	)
-	s.downloadsEmpty = widget.NewLabel("Загрузок пока нет")
-	s.downloadsEmpty.Alignment = fyne.TextAlignCenter
-	s.historyEmpty = widget.NewLabel("История пока пуста")
-	s.historyEmpty.Alignment = fyne.TextAlignCenter
-
-	s.uploadFilesHeader = widget.NewLabelWithStyle("Файлы загрузки", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	s.uploadFilesDestLbl = widget.NewLabel("")
-	s.uploadFilesDestLbl.Truncation = fyne.TextTruncateEllipsis
-	s.uploadFilesEmpty = widget.NewLabel("Выберите загрузку в списке выше — здесь появится список файлов")
-	s.uploadFilesEmpty.Alignment = fyne.TextAlignCenter
-	s.uploadFilesList = widget.NewList(
-		func() int { return len(s.uploadFiles) },
-		func() fyne.CanvasObject {
-			include := widget.NewCheck("", nil)
-			name := widget.NewLabel("")
-			name.Truncation = fyne.TextTruncateEllipsis
-			status := widget.NewLabel("")
-			size := widget.NewLabel("")
-			size.Alignment = fyne.TextAlignTrailing
-			return container.NewBorder(nil, nil, include, container.NewHBox(status, size), name)
-		},
-		func(id widget.ListItemID, obj fyne.CanvasObject) {
-			if int(id) < 0 || int(id) >= len(s.uploadFiles) {
-				return
-			}
-			item := s.uploadFiles[id]
-			row := obj.(*fyne.Container)
-			include := row.Objects[1].(*widget.Check)
-			right := row.Objects[2].(*fyne.Container)
-			statusLabel := right.Objects[0].(*widget.Label)
-			state := s.uploadFilesSelection
-			checked, status := true, "Ожидает"
-			if state != nil {
-				checked, status = state.snapshot(item.LocalPath)
-				if status == "" {
-					status = "Ожидает"
-				}
-			}
-			include.OnChanged = func(checked bool) {
-				if state == nil || !state.setEnabled(item.LocalPath, checked) {
-					s.uploadFilesList.Refresh()
-					return
-				}
-				s.refreshUploadFiles()
-			}
-			include.Checked = checked
-			if status == "Загружается" || status == "Готово" || status == "Ошибка" {
-				include.Disable()
-			} else {
-				include.Enable()
-			}
-			row.Objects[0].(*widget.Label).SetText(uploadRelativePath(item, s.uploadFilesDest))
-			statusLabel.SetText(status)
-			right.Objects[1].(*widget.Label).SetText(formatSize(uint64(item.Size), false))
-		},
-	)
-	uploadFilesPane := container.NewBorder(
-		container.NewVBox(s.uploadFilesHeader, s.uploadFilesDestLbl, widget.NewSeparator()),
-		nil, nil, nil,
-		container.NewStack(s.uploadFilesList, container.NewCenter(s.uploadFilesEmpty)),
-	)
-	downloadsContent := container.NewStack(s.downloadsList, container.NewCenter(s.downloadsEmpty))
-	downloadsSplit := container.NewVSplit(downloadsContent, uploadFilesPane)
-	downloadsSplit.Offset = 0.55
-
-	s.historyPage = container.NewStack(s.historyList, container.NewCenter(s.historyEmpty))
-	s.historyPage.Hide()
-	s.downloadsList.Hide()
-	s.historyList.Hide()
-	s.uploadFilesList.Hide()
-	s.refreshUploadFiles()
-	return downloadsSplit
-}
-
-func (s *uiState) showOperations() {
-	s.showDownloads()
-}
-
-func (s *uiState) showDownloads() {
-	s.drivePage.Hide()
-	s.historyPage.Hide()
-	s.operationsPage.Show()
-	s.refreshOperationLists()
-}
-
-func (s *uiState) showHistory() {
-	s.drivePage.Hide()
-	s.operationsPage.Hide()
-	s.historyPage.Show()
-	s.refreshOperationLists()
-}
-
-func (s *uiState) showDrive() {
-	s.operationsPage.Hide()
-	s.historyPage.Hide()
-	s.drivePage.Show()
-}
-
-func (s *uiState) refreshOperationLists() {
-	if s.downloadsList != nil {
-		if len(s.transfers) == 0 {
-			s.downloadsList.Hide()
-			s.downloadsEmpty.Show()
-		} else {
-			s.downloadsEmpty.Hide()
-			s.downloadsList.Show()
-			s.downloadsList.Refresh()
-		}
-	}
-	if s.historyList != nil {
-		if len(s.history) == 0 {
-			s.historyList.Hide()
-			s.historyEmpty.Show()
-		} else {
-			s.historyEmpty.Hide()
-			s.historyList.Show()
-			s.historyList.Refresh()
-		}
-	}
-	s.refreshUploadFiles()
-	active := 0
-	for _, transfer := range s.transfers {
-		if transfer.status == "Выполняется" {
-			active++
-		}
-	}
-	if active > 0 {
-		s.downloadsButton.SetText(fmt.Sprintf("Загрузки (%d)", active))
-	} else {
-		s.downloadsButton.SetText("Загрузки")
-	}
 }
 
 func (s *uiState) transferIndex(id int) int {
@@ -576,63 +462,6 @@ func (s *uiState) transferIndex(id int) int {
 		}
 	}
 	return -1
-}
-
-// refreshUploadFiles shows the pending files of the selected transfer under
-// the transfers list. It is called on every progress tick, so it recomputes
-// the list only when the selected transfer actually changes.
-func (s *uiState) refreshUploadFiles() {
-	if s.uploadFilesList == nil {
-		return
-	}
-
-	idx := s.transferIndex(s.selectedTransferID)
-	if s.selectedTransferID != -1 && idx < 0 {
-		// The selected transfer has finished or was canceled.
-		s.selectedTransferID = -1
-		s.uploadFilesIndex = -1
-		s.downloadsList.UnselectAll()
-	}
-
-	if idx >= 0 && idx != s.uploadFilesIndex {
-		// Rows above the selected one were removed; re-select it by index.
-		s.uploadFilesIndex = idx
-		s.downloadsList.Select(widget.ListItemID(idx))
-		return
-	}
-
-	var plan []runner.PlannedUpload
-	destination := ""
-	var selection *uploadSelection
-	if idx >= 0 {
-		plan = s.transfers[idx].uploadPlan
-		destination = s.transfers[idx].uploadDestination
-		selection = s.transfers[idx].uploadSelection
-	}
-	if s.selectedTransferID == s.uploadFilesFor && destination == s.uploadFilesDest {
-		s.uploadFilesList.Refresh()
-		s.updateUploadFilesSummary(plan, destination, selection)
-		return
-	}
-	s.uploadFilesFor = s.selectedTransferID
-	s.uploadFiles = plan
-	s.uploadFilesDest = destination
-	s.uploadFilesSelection = selection
-
-	if len(plan) == 0 {
-		s.uploadFilesList.Hide()
-		s.uploadFilesEmpty.Show()
-		s.uploadFilesHeader.SetText("Файлы загрузки")
-		s.uploadFilesDestLbl.SetText("")
-		return
-	}
-
-	s.uploadFilesDestLbl.SetText("Куда: " + destination)
-	s.uploadFilesEmpty.Hide()
-	s.uploadFilesList.Show()
-	s.updateUploadFilesSummary(plan, destination, selection)
-	s.uploadFilesList.Refresh()
-	s.uploadFilesList.ScrollToTop()
 }
 
 func (s *uiState) updateUploadFilesSummary(plan []runner.PlannedUpload, destination string, selection *uploadSelection) {
@@ -658,15 +487,6 @@ func (s *uiState) updateUploadFilesSummary(plan []runner.PlannedUpload, destinat
 	s.uploadFilesDestLbl.SetText("Куда: " + destination)
 }
 
-func (s *uiState) selectTransfer(id int) {
-	if s.downloadsList == nil {
-		return
-	}
-	if idx := s.transferIndex(id); idx >= 0 {
-		s.downloadsList.Select(widget.ListItemID(idx))
-	}
-}
-
 func (s *uiState) removeDownloadJob(id int) {
 	for i := range s.downloadQueue {
 		if s.downloadQueue[i].id == id {
@@ -674,28 +494,6 @@ func (s *uiState) removeDownloadJob(id int) {
 			return
 		}
 	}
-}
-
-func (s *uiState) cancelTransfer(taskID widget.ListItemID) {
-	if int(taskID) < 0 || int(taskID) >= len(s.transfers) {
-		return
-	}
-	task := &s.transfers[taskID]
-	if task.cancel == nil || (task.status != "Выполняется" && task.status != "Ожидает") {
-		return
-	}
-	if task.status == "Ожидает" {
-		task.cancel()
-		s.history[task.historyIndex].status = "Отменено"
-		s.removeDownloadJob(task.id)
-		s.transfers = append(s.transfers[:taskID], s.transfers[taskID+1:]...)
-		s.refreshOperationLists()
-		return
-	}
-	task.status = "Отмена…"
-	task.cancel()
-	s.history[task.historyIndex].status = task.status
-	s.refreshOperationLists()
 }
 
 func (s *uiState) updateTransferProgress(taskID int, progress terabox.DownloadProgress) {
@@ -758,11 +556,11 @@ func (s *uiState) updateTransferProgress(taskID int, progress terabox.DownloadPr
 }
 
 func (s *uiState) buildHeader() fyne.CanvasObject {
-	logoText := canvas.NewText("tbc", white)
-	logoText.TextSize = 20
-	logo := container.NewHBox(widget.NewIcon(theme.StorageIcon()), logoText)
+	avatar := canvas.NewImageFromResource(assets.Head)
+	avatar.FillMode = canvas.ImageFillContain
+	avatar.SetMinSize(fyne.NewSquareSize(40))
 	user := container.NewVBox(s.account, s.quota)
-	left := container.NewHBox(logo, widget.NewIcon(theme.AccountIcon()), user)
+	left := container.NewHBox(container.NewCenter(avatar), user)
 	myDrive := widget.NewButtonWithIcon("Мой диск", theme.FolderIcon(), s.goHome)
 	myDrive.Importance = widget.HighImportance
 	navigation := container.NewHBox(myDrive, s.downloadsButton, s.historyButton)
@@ -781,18 +579,13 @@ func fixedText(text string) fyne.CanvasObject {
 	return label
 }
 
-func iconFor(item *terabox.Item) fyne.Resource {
-	if item.IsDir != 0 {
-		return theme.FolderIcon()
-	}
-	return theme.FileIcon()
-}
-
 func (s *uiState) refresh() {
 	if s.client == nil || s.busy {
 		return
 	}
 	s.busy = true
+	s.retry = nil
+	s.setFolderState(folderLoading, "Загрузка…", "")
 	s.status.SetText("Загрузка списка…")
 	currentPath := s.client.GetCwd()
 	go func() {
@@ -800,17 +593,10 @@ func (s *uiState) refresh() {
 		fyne.Do(func() {
 			s.busy = false
 			if err != nil {
-				dialog.ShowError(err, s.window)
-				s.status.SetText("Не удалось загрузить список")
+				s.showLoadError("Не удалось загрузить список", err, s.refresh)
 				return
 			}
-			s.items = items
-			s.selected = nil
-			s.list.UnselectAll()
-			s.disableSelectionActions()
-			s.list.Refresh()
-			s.pathButton.SetText(currentPath)
-			s.status.SetText(fmt.Sprintf("%d объектов", len(items)))
+			s.showFolder(currentPath, items)
 		})
 	}()
 }
@@ -850,32 +636,6 @@ func (s *uiState) loadAccount() {
 	}()
 }
 
-func (s *uiState) enableSelectionActions() {
-	s.openButton.Enable()
-	s.copyButton.Enable()
-	s.moveButton.Enable()
-	s.renameBtn.Enable()
-	s.deleteBtn.Enable()
-}
-
-func (s *uiState) disableSelectionActions() {
-	if s.openButton != nil {
-		s.openButton.Disable()
-	}
-	if s.copyButton != nil {
-		s.copyButton.Disable()
-	}
-	if s.moveButton != nil {
-		s.moveButton.Disable()
-	}
-	if s.renameBtn != nil {
-		s.renameBtn.Disable()
-	}
-	if s.deleteBtn != nil {
-		s.deleteBtn.Disable()
-	}
-}
-
 func (s *uiState) runAction(title string, action func() error, after func()) {
 	s.runTrackedAction(title, "", nil, nil, "", nil, func(int) error { return action() }, after, false)
 }
@@ -909,6 +669,9 @@ func (s *uiState) runTrackedAction(title, fileName string, cancel context.Cancel
 		s.nextTransferID++
 		op.id = s.nextTransferID
 		op.historyIndex = historyIndex
+		// runTransfer is used only for uploads; downloads are queued by
+		// enqueueDownload.
+		op.kind = transferUpload
 		s.transfers = append(s.transfers, op)
 		transferID = op.id
 	} else {
@@ -941,7 +704,7 @@ func (s *uiState) enqueueDownload(item *terabox.Item, destination string) {
 	id := s.nextTransferID
 	ctx, cancel := context.WithCancel(context.Background())
 	op := operation{
-		id: id, started: time.Now(), title: "Скачивание", fileName: item.Name,
+		id: id, kind: transferDownload, started: time.Now(), title: "Скачивание", fileName: item.Name,
 		status: "Ожидает", cancel: cancel, historyIndex: len(s.history),
 	}
 	s.history = append(s.history, op)
@@ -950,7 +713,7 @@ func (s *uiState) enqueueDownload(item *terabox.Item, destination string) {
 		id: id, ctx: ctx, remotePath: item.Path, fileName: item.Name,
 		destination: destination, cancel: cancel,
 	})
-	s.showOperations()
+	s.showTransfers(transferDownload)
 	s.refreshOperationLists()
 	s.startNextDownload()
 }
@@ -1001,6 +764,7 @@ func (s *uiState) finishDownload(job downloadJob, err error) {
 		s.history[task.historyIndex].fileName = task.fileName
 		s.transfers = append(s.transfers[:idx], s.transfers[idx+1:]...)
 	}
+	s.rememberTransfer(transferDownload, job.fileName, status, job.destination)
 	job.cancel()
 	s.removeDownloadJob(job.id)
 	s.refreshOperationLists()
@@ -1031,6 +795,9 @@ func (s *uiState) finishAction(title string, err error, after func(), historyInd
 		if transferIndex >= 0 {
 			transfer := s.transfers[transferIndex]
 			s.history[historyIndex].fileName = transfer.fileName
+			if transfer.kind == transferUpload {
+				s.rememberTransfer(transferUpload, s.history[historyIndex].fileName, status, transfer.uploadDestination)
+			}
 			if transfer.cancel != nil {
 				transfer.cancel()
 			}
@@ -1053,27 +820,37 @@ func (s *uiState) finishAction(title string, err error, after func(), historyInd
 }
 
 func (s *uiState) navigate(destination string) {
-	old := s.client.GetCwd()
-	s.runAction("Открытие папки", func() error { return s.client.ChDir(destination) }, func() {
+	s.openFolder(destination, func(old string) {
 		if old != s.client.GetCwd() {
 			s.back = append(s.back, old)
 			s.forward = nil
 		}
 		s.searching = false
 		s.search.SetText("")
-		s.refresh()
 	})
 }
 
 func (s *uiState) openSelected() {
-	if s.selected == nil {
+	item := s.singleSelected()
+	if item == nil {
 		return
 	}
-	if s.selected.IsDir == 0 {
+	if item.IsDir == 0 {
 		s.download()
 		return
 	}
-	s.navigate(s.selected.Path)
+	s.navigate(item.Path)
+}
+
+// openItem handles a double click: folders are opened, files only selected.
+func (s *uiState) openItem(id int) {
+	if id < 0 || id >= len(s.items) {
+		return
+	}
+	s.selectOnly(id)
+	if s.items[id].IsDir != 0 {
+		s.openSelected()
+	}
 }
 
 func (s *uiState) goHome() {
@@ -1091,12 +868,10 @@ func (s *uiState) goBack() {
 	if len(s.back) == 0 {
 		return
 	}
-	old := s.client.GetCwd()
 	target := s.back[len(s.back)-1]
-	s.runAction("Назад", func() error { return s.client.ChDir(target) }, func() {
+	s.openFolder(target, func(old string) {
 		s.back = s.back[:len(s.back)-1]
 		s.forward = append(s.forward, old)
-		s.refresh()
 	})
 }
 
@@ -1104,12 +879,10 @@ func (s *uiState) goForward() {
 	if len(s.forward) == 0 {
 		return
 	}
-	old := s.client.GetCwd()
 	target := s.forward[len(s.forward)-1]
-	s.runAction("Вперёд", func() error { return s.client.ChDir(target) }, func() {
+	s.openFolder(target, func(old string) {
 		s.forward = s.forward[:len(s.forward)-1]
 		s.back = append(s.back, old)
-		s.refresh()
 	})
 }
 
@@ -1160,12 +933,16 @@ func (s *uiState) openUploadFolderPicker() {
 }
 
 func (s *uiState) openPathPicker(mode pathPickerMode) {
-	startDir := s.app.Preferences().String("uploadFolder")
+	startDir := s.settings.LastUploadDir
 	if startDir == "" {
 		startDir = s.downloadDir
 	}
-	picker := newPathPicker(s.window, startDir, mode, func(paths []string) {
-		s.app.Preferences().SetString("uploadFolder", filepath.Dir(paths[0]))
+	picker := newPathPicker(s.window, startDir, mode, func(paths []string, currentDir string) {
+		if currentDir == "" {
+			currentDir = filepath.Dir(paths[0])
+		}
+		s.settings.LastUploadDir = currentDir
+		s.saveSettings()
 		s.startUpload(paths)
 	})
 	picker.Show()
@@ -1174,12 +951,19 @@ func (s *uiState) openPathPicker(mode pathPickerMode) {
 // startUpload expands the selected files and folders in the background so the
 // exact list of files to upload can be shown before the transfer starts.
 func (s *uiState) startUpload(localPaths []string) {
+	if s.client == nil {
+		return
+	}
+	s.startUploadTo(localPaths, s.client.GetCwd())
+}
+
+// startUploadTo uploads localPaths into the TeraBox folder destination.
+func (s *uiState) startUploadTo(localPaths []string, destination string) {
 	if len(localPaths) == 0 || s.preparingUpload || s.client == nil {
 		return
 	}
 	s.preparingUpload = true
 
-	destination := s.client.GetCwd()
 	selectionName := filepath.Base(filepath.Clean(localPaths[0]))
 	if len(localPaths) > 1 {
 		selectionName = fmt.Sprintf("%s (+%d)", selectionName, len(localPaths)-1)
@@ -1214,7 +998,7 @@ func (s *uiState) beginUpload(planned []runner.PlannedUpload, destination, selec
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	s.showOperations()
+	s.showTransfers(transferUpload)
 	s.runTransfer("Загрузка", taskName, cancel, planned, destination, selection, func(taskID int) error {
 		return runner.UploadPlanned(ctx, s.client, planned,
 			&terabox.UploadOptions{
@@ -1244,17 +1028,21 @@ func uploadRelativePath(item runner.PlannedUpload, destination string) string {
 }
 
 func (s *uiState) download() {
-	if s.selected == nil {
+	items := s.selectedItems()
+	if len(items) == 0 {
 		return
 	}
-	item := s.selected
-	picker := newPathPicker(s.window, s.downloadDir, pickDownloadFolder, func(paths []string) {
+	picker := newPathPicker(s.window, s.downloadDir, pickDownloadFolder, func(paths []string, _ string) {
 		if len(paths) == 0 {
 			return
 		}
 		destination := paths[0]
 		s.downloadDir = destination
-		s.enqueueDownload(item, destination)
+		s.settings.DownloadDir = destination
+		s.saveSettings()
+		for _, item := range items {
+			s.enqueueDownload(item, destination)
+		}
 	})
 	picker.Show()
 }
@@ -1268,22 +1056,23 @@ func (s *uiState) moveSelected() {
 }
 
 func (s *uiState) transferSelected(title string, move bool) {
-	if s.selected == nil {
+	items := s.selectedItems()
+	if len(items) == 0 {
 		return
 	}
-	item := s.selected
+	paths := selectionPaths(items)
 	action := "Копировать"
 	if move {
 		action = "Переместить"
 	}
-	picker := newRemoteDirPicker(s.window, s.client, path.Dir(item.Path), title, action, func(destination string) {
-		s.runAction(title+": "+item.Name, func() error {
+	picker := newRemoteDirPicker(s.window, s.client, path.Dir(items[0].Path), title, action, func(destination string) {
+		s.runAction(title+": "+selectionTitle(items), func() error {
 			var ok bool
 			var err error
 			if move {
-				ok, err = s.client.Move([]string{item.Path}, destination, terabox.OpNone)
+				ok, err = s.client.Move(paths, destination, terabox.OpNone)
 			} else {
-				ok, err = s.client.Copy([]string{item.Path}, destination, terabox.OpNone)
+				ok, err = s.client.Copy(paths, destination, terabox.OpNone)
 			}
 			if err != nil {
 				return err
@@ -1298,10 +1087,10 @@ func (s *uiState) transferSelected(title string, move bool) {
 }
 
 func (s *uiState) renameSelected() {
-	if s.selected == nil {
+	item := s.singleSelected()
+	if item == nil {
 		return
 	}
-	item := s.selected
 	d := dialog.NewEntryDialog("Переименовать", "Имя файла или папки", func(name string) {
 		name = strings.TrimSpace(name)
 		if name == "" || name == item.Name {
@@ -1326,16 +1115,17 @@ func (s *uiState) renameSelected() {
 }
 
 func (s *uiState) deleteSelected() {
-	if s.selected == nil {
+	items := s.selectedItems()
+	if len(items) == 0 {
 		return
 	}
-	item := s.selected
-	dialog.NewConfirm("Удалить", fmt.Sprintf("Удалить «%s»?", item.Name), func(ok bool) {
+	paths := selectionPaths(items)
+	dialog.NewConfirm("Удалить", deleteConfirmText(items), func(ok bool) {
 		if !ok {
 			return
 		}
-		s.runAction("Удаление: "+item.Name, func() error {
-			removed, err := s.client.Remove([]string{item.Path})
+		s.runAction("Удаление: "+selectionTitle(items), func() error {
+			removed, err := s.client.Remove(paths)
 			if err != nil {
 				return err
 			}
@@ -1358,6 +1148,8 @@ func (s *uiState) searchFiles(query string) {
 	}
 	s.searching = true
 	s.busy = true
+	s.retry = nil
+	s.setFolderState(folderLoading, "Поиск…", "")
 	s.status.SetText("Поиск…")
 	baseDir := s.client.GetCwd()
 	go func() {
@@ -1366,8 +1158,7 @@ func (s *uiState) searchFiles(query string) {
 			s.busy = false
 			if err != nil {
 				s.recordAction("Поиск: "+query, "Ошибка: "+err.Error())
-				dialog.ShowError(err, s.window)
-				s.status.SetText("Ошибка поиска")
+				s.showLoadError("Ошибка поиска", err, func() { s.searchFiles(query) })
 				return
 			}
 			s.items = make([]*terabox.Item, 0, len(found))
@@ -1375,11 +1166,13 @@ func (s *uiState) searchFiles(query string) {
 				item := found[i]
 				s.items = append(s.items, &item)
 			}
-			s.selected = nil
-			s.list.UnselectAll()
-			s.disableSelectionActions()
-			s.list.Refresh()
-			s.pathButton.SetText("Результаты: " + query)
+			s.clearSelection()
+			s.setBreadcrumbText("Результаты поиска: " + query)
+			if len(found) == 0 {
+				s.setFolderState(folderEmpty, "Ничего не найдено", "По запросу «"+query+"» в этой папке ничего нет")
+			} else {
+				s.setFolderState(folderReady, "", "")
+			}
 			s.status.SetText(fmt.Sprintf("Найдено: %d", len(found)))
 			s.recordAction("Поиск: "+query, fmt.Sprintf("Найдено: %d", len(found)))
 		})

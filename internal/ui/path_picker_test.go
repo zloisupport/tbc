@@ -27,7 +27,7 @@ func TestPathPickerSmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	folders := newPathPicker(w, dir, pickFolders, func([]string) {})
+	folders := newPathPicker(w, dir, pickFolders, func([]string, string) {})
 	if len(folders.entries) != 2 {
 		t.Fatalf("folder picker entries = %d, want 2", len(folders.entries))
 	}
@@ -39,7 +39,7 @@ func TestPathPickerSmoke(t *testing.T) {
 	}
 	folders.dialog.Hide()
 
-	files := newPathPicker(w, dir, pickFiles, func([]string) {})
+	files := newPathPicker(w, dir, pickFiles, func([]string, string) {})
 	if len(files.entries) != 3 {
 		t.Fatalf("file picker entries = %d, want 3", len(files.entries))
 	}
@@ -50,7 +50,7 @@ func TestPathPickerSmoke(t *testing.T) {
 	}
 	files.dialog.Hide()
 
-	download := newPathPicker(w, dir, pickDownloadFolder, func([]string) {})
+	download := newPathPicker(w, dir, pickDownloadFolder, func([]string, string) {})
 	if len(download.entries) != 2 {
 		t.Fatalf("download picker entries = %d, want 2", len(download.entries))
 	}

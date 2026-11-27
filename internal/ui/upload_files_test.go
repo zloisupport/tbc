@@ -38,6 +38,7 @@ func TestUploadFilesPaneShowsSelectedPlan(t *testing.T) {
 
 	s.transfers = append(s.transfers, operation{
 		id:                7,
+		kind:              transferUpload,
 		title:             "Загрузка",
 		status:            "Выполняется",
 		uploadDestination: "/remote",
@@ -51,7 +52,7 @@ func TestUploadFilesPaneShowsSelectedPlan(t *testing.T) {
 	if len(s.uploadFiles) != 2 {
 		t.Fatalf("upload files = %d, want 2", len(s.uploadFiles))
 	}
-	if want := "Файлов к загрузке: 2, общий размер: 8 B"; s.uploadFilesHeader.Text != want {
+	if want := "Отмечено к загрузке: 2 из 2 файлов, 8 B"; s.uploadFilesHeader.Text != want {
 		t.Fatalf("header = %q, want %q", s.uploadFilesHeader.Text, want)
 	}
 	if s.uploadFilesDestLbl.Text != "Куда: /remote" {
@@ -63,7 +64,7 @@ func TestUploadFilesPaneShowsSelectedPlan(t *testing.T) {
 
 	// Removing the selected transfer must clear the file pane.
 	s.transfers = nil
-	s.downloadsList.UnselectAll()
+	s.uploadsList.UnselectAll()
 	s.refreshUploadFiles()
 	if len(s.uploadFiles) != 0 {
 		t.Fatalf("upload files after removal = %d, want 0", len(s.uploadFiles))

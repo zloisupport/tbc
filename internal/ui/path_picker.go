@@ -113,7 +113,8 @@ type pathPicker struct {
 	window fyne.Window
 	dialog *dialog.CustomDialog
 	mode   pathPickerMode
-	onPick func([]string)
+	// onPick receives the chosen paths and the folder open in the picker.
+	onPick func(paths []string, currentDir string)
 
 	current fyne.ListableURI
 	entries []pathEntry
@@ -126,7 +127,7 @@ type pathPicker struct {
 	actionButton *widget.Button
 }
 
-func newPathPicker(w fyne.Window, startDir string, mode pathPickerMode, onPick func([]string)) *pathPicker {
+func newPathPicker(w fyne.Window, startDir string, mode pathPickerMode, onPick func(paths []string, currentDir string)) *pathPicker {
 	p := &pathPicker{
 		window: w,
 		mode:   mode,
@@ -407,6 +408,10 @@ func (p *pathPicker) confirm() {
 		return
 	}
 	paths := append([]string(nil), p.order...)
+	currentDir := ""
+	if p.current != nil {
+		currentDir = localPath(p.current)
+	}
 	p.dialog.Hide()
-	p.onPick(paths)
+	p.onPick(paths, currentDir)
 }
