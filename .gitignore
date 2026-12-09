@@ -81,3 +81,5 @@ tbc-gui
 tbc.exe
 tbc-gui.exe
 tbc-rs/
+*.7z
+*.zip
