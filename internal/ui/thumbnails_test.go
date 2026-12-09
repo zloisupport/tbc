@@ -11,9 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"tbc/assets"
 	"tbc/internal/terabox"
-
-	"fyne.io/fyne/v2/theme"
 )
 
 func pngBytes(t *testing.T) []byte {
@@ -114,12 +113,18 @@ func TestIconForMediaKinds(t *testing.T) {
 		item terabox.Item
 		want string
 	}{
-		{terabox.Item{IsDir: 1, Name: "Photos"}, theme.FolderIcon().Name()},
-		{terabox.Item{Name: "IMG_1.HEIC"}, theme.FileImageIcon().Name()},
-		{terabox.Item{Name: "noext", Category: terabox.CategoryImage}, theme.FileImageIcon().Name()},
-		{terabox.Item{Name: "clip.mkv"}, theme.FileVideoIcon().Name()},
-		{terabox.Item{Name: "raw", Category: terabox.CategoryVideo}, theme.FileVideoIcon().Name()},
-		{terabox.Item{Name: "notes.txt"}, theme.FileIcon().Name()},
+		{terabox.Item{IsDir: 1, Name: "Photos"}, assets.FileTypeFolder.Name()},
+		{terabox.Item{Name: "IMG_1.HEIC"}, assets.FileTypeImg.Name()},
+		{terabox.Item{Name: "noext", Category: terabox.CategoryImage}, assets.FileTypeImg.Name()},
+		{terabox.Item{Name: "clip.mkv"}, assets.FileTypeVideo.Name()},
+		{terabox.Item{Name: "raw", Category: terabox.CategoryVideo}, assets.FileTypeVideo.Name()},
+		{terabox.Item{Name: "notes.txt"}, assets.FileTypeTxt.Name()},
+		{terabox.Item{Name: "Report.PDF"}, assets.FileTypePdf.Name()},
+		{terabox.Item{Name: "song.flac"}, assets.FileTypeMusic.Name()},
+		{terabox.Item{Name: "backup.7z"}, assets.FileTypeRar.Name()},
+		{terabox.Item{Name: "app.apk"}, assets.FileTypeApk.Name()},
+		{terabox.Item{Name: "track", Category: terabox.CategoryAudio}, assets.FileTypeMusic.Name()},
+		{terabox.Item{Name: "data.bin"}, assets.FileTypeOther.Name()},
 	}
 	for _, c := range cases {
 		if got := iconFor(&c.item).Name(); got != c.want {

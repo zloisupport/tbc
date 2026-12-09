@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
+	"tbc/assets"
 	"tbc/internal/terabox"
 
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/theme"
 )
 
 // thumbnailSize is the edge of the square preview shown in the file list.
@@ -117,19 +117,64 @@ var (
 		".mp4": true, ".mkv": true, ".avi": true, ".mov": true, ".wmv": true,
 		".flv": true, ".webm": true, ".m4v": true, ".3gp": true, ".ts": true,
 	}
+	// extensionIcons maps file extensions to the icons of their file types.
+	extensionIcons = map[string]fyne.Resource{
+		".mp3": assets.FileTypeMusic, ".flac": assets.FileTypeMusic, ".wav": assets.FileTypeMusic,
+		".ogg": assets.FileTypeMusic, ".m4a": assets.FileTypeMusic, ".aac": assets.FileTypeMusic,
+		".wma": assets.FileTypeMusic, ".opus": assets.FileTypeMusic, ".ape": assets.FileTypeMusic,
+
+		".txt": assets.FileTypeTxt, ".md": assets.FileTypeTxt, ".log": assets.FileTypeTxt,
+		".ini": assets.FileTypeTxt, ".csv": assets.FileTypeTxt, ".json": assets.FileTypeTxt,
+		".xml": assets.FileTypeTxt, ".yaml": assets.FileTypeTxt, ".yml": assets.FileTypeTxt,
+
+		".doc": assets.FileTypeDoc, ".docx": assets.FileTypeDoc, ".rtf": assets.FileTypeDoc,
+		".odt": assets.FileTypeDoc, ".wps": assets.FileTypeDoc,
+		".xls": assets.FileTypeXls, ".xlsx": assets.FileTypeXls, ".ods": assets.FileTypeXls,
+		".et": assets.FileTypeXls,
+		".ppt": assets.FileTypePpt, ".pptx": assets.FileTypePpt, ".odp": assets.FileTypePpt,
+		".dps": assets.FileTypePpt,
+		".pdf": assets.FileTypePdf,
+		".vsd": assets.FileTypeVsd, ".vsdx": assets.FileTypeVsd,
+		".dwg": assets.FileTypeCAD, ".dxf": assets.FileTypeCAD, ".dwf": assets.FileTypeCAD,
+
+		".zip": assets.FileTypeRar, ".rar": assets.FileTypeRar, ".7z": assets.FileTypeRar,
+		".tar": assets.FileTypeRar, ".gz": assets.FileTypeRar, ".tgz": assets.FileTypeRar,
+		".bz2": assets.FileTypeRar, ".xz": assets.FileTypeRar, ".zst": assets.FileTypeRar,
+
+		".exe": assets.FileTypeExe, ".msi": assets.FileTypeExe, ".bat": assets.FileTypeExe,
+		".cmd": assets.FileTypeExe,
+		".apk": assets.FileTypeApk, ".xapk": assets.FileTypeApk, ".apks": assets.FileTypeApk,
+		".ipa": assets.FileTypeIpa,
+		".torrent": assets.FileTypeTorrent,
+	}
+	// categoryIcons is used when the extension tells nothing about the file.
+	categoryIcons = map[int]fyne.Resource{
+		terabox.CategoryVideo:    assets.FileTypeVideo,
+		terabox.CategoryAudio:    assets.FileTypeMusic,
+		terabox.CategoryImage:    assets.FileTypeImg,
+		terabox.CategoryDocument: assets.FileTypeDoc,
+		terabox.CategoryApp:      assets.FileTypeExe,
+		terabox.CategoryTorrent:  assets.FileTypeTorrent,
+	}
 )
 
 // iconFor returns the fallback icon shown until (or instead of) a preview.
 func iconFor(item *terabox.Item) fyne.Resource {
 	if item.IsDir != 0 {
-		return theme.FolderIcon()
+		return assets.FileTypeFolder
 	}
 	ext := strings.ToLower(path.Ext(item.Name))
 	switch {
 	case item.Category == terabox.CategoryImage || imageExtensions[ext]:
-		return theme.FileImageIcon()
+		return assets.FileTypeImg
 	case item.Category == terabox.CategoryVideo || videoExtensions[ext]:
-		return theme.FileVideoIcon()
+		return assets.FileTypeVideo
 	}
-	return theme.FileIcon()
+	if icon, ok := extensionIcons[ext]; ok {
+		return icon
+	}
+	if icon, ok := categoryIcons[item.Category]; ok {
+		return icon
+	}
+	return assets.FileTypeOther
 }

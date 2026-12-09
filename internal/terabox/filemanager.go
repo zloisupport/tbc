@@ -27,8 +27,13 @@ type Item struct {
 
 // File categories reported by the list and search APIs.
 const (
-	CategoryVideo = 1
-	CategoryImage = 3
+	CategoryVideo    = 1
+	CategoryAudio    = 2
+	CategoryImage    = 3
+	CategoryDocument = 4
+	CategoryApp      = 5
+	CategoryOther    = 6
+	CategoryTorrent  = 7
 )
 
 // Thumbs holds preview URLs the server generates for images and videos.

@@ -40,3 +40,64 @@ var (
 	// Head is the user picture in the header of the main window.
 	Head = fyne.NewStaticResource("Head.png", head)
 )
+
+// File type icons shown in the file list when an item has no preview.
+var (
+	//go:embed FileType/ApkType.png
+	fileTypeApk []byte
+	//go:embed FileType/CADType.png
+	fileTypeCAD []byte
+	//go:embed FileType/DocType.png
+	fileTypeDoc []byte
+	//go:embed FileType/ExeType.png
+	fileTypeExe []byte
+	//go:embed FileType/FolderType.png
+	fileTypeFolder []byte
+	//go:embed FileType/ImgType.png
+	fileTypeImg []byte
+	//go:embed FileType/IpaType.png
+	fileTypeIpa []byte
+	//go:embed FileType/MixFileType.png
+	fileTypeMixFile []byte
+	//go:embed FileType/MusicType.png
+	fileTypeMusic []byte
+	//go:embed FileType/OtherType.png
+	fileTypeOther []byte
+	//go:embed FileType/PdfType.png
+	fileTypePdf []byte
+	//go:embed FileType/PptType.png
+	fileTypePpt []byte
+	//go:embed FileType/RarType.png
+	fileTypeRar []byte
+	//go:embed FileType/TorrentType.png
+	fileTypeTorrent []byte
+	//go:embed FileType/TxtType.png
+	fileTypeTxt []byte
+	//go:embed FileType/VideoType.png
+	fileTypeVideo []byte
+	//go:embed FileType/VsdType.png
+	fileTypeVsd []byte
+	//go:embed FileType/XlsType.png
+	fileTypeXls []byte
+)
+
+var (
+	FileTypeApk     = fyne.NewStaticResource("ApkType.png", fileTypeApk)
+	FileTypeCAD     = fyne.NewStaticResource("CADType.png", fileTypeCAD)
+	FileTypeDoc     = fyne.NewStaticResource("DocType.png", fileTypeDoc)
+	FileTypeExe     = fyne.NewStaticResource("ExeType.png", fileTypeExe)
+	FileTypeFolder  = fyne.NewStaticResource("FolderType.png", fileTypeFolder)
+	FileTypeImg     = fyne.NewStaticResource("ImgType.png", fileTypeImg)
+	FileTypeIpa     = fyne.NewStaticResource("IpaType.png", fileTypeIpa)
+	FileTypeMixFile = fyne.NewStaticResource("MixFileType.png", fileTypeMixFile)
+	FileTypeMusic   = fyne.NewStaticResource("MusicType.png", fileTypeMusic)
+	FileTypeOther   = fyne.NewStaticResource("OtherType.png", fileTypeOther)
+	FileTypePdf     = fyne.NewStaticResource("PdfType.png", fileTypePdf)
+	FileTypePpt     = fyne.NewStaticResource("PptType.png", fileTypePpt)
+	FileTypeRar     = fyne.NewStaticResource("RarType.png", fileTypeRar)
+	FileTypeTorrent = fyne.NewStaticResource("TorrentType.png", fileTypeTorrent)
+	FileTypeTxt     = fyne.NewStaticResource("TxtType.png", fileTypeTxt)
+	FileTypeVideo   = fyne.NewStaticResource("VideoType.png", fileTypeVideo)
+	FileTypeVsd     = fyne.NewStaticResource("VsdType.png", fileTypeVsd)
+	FileTypeXls     = fyne.NewStaticResource("XlsType.png", fileTypeXls)
+)
