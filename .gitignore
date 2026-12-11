@@ -83,3 +83,8 @@ tbc-gui.exe
 tbc-rs/
 *.7z
 *.zip
+
+### Release builds ###
+release/
+*.apk
+!/cmd/tbc-gui/

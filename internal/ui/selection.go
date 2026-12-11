@@ -126,10 +126,10 @@ func (s *uiState) selectionChanged() {
 	switch len(items) {
 	case 0:
 		if len(s.items) > 0 {
-			s.status.SetText(fmt.Sprintf("%d объектов", len(s.items)))
+			s.status.SetText(fmt.Sprintf(T("folder.count"), len(s.items)))
 		}
 	case 1:
-		s.status.SetText("Выбрано: " + items[0].Name)
+		s.status.SetText(T("selection.one") + items[0].Name)
 	default:
 		var total uint64
 		files := 0
@@ -139,9 +139,9 @@ func (s *uiState) selectionChanged() {
 				files++
 			}
 		}
-		text := fmt.Sprintf("Выбрано объектов: %d", len(items))
+		text := fmt.Sprintf(T("selection.many"), len(items))
 		if files > 0 {
-			text += ", файлы: " + formatSize(total, false)
+			text += T("selection.files_size") + formatSize(total, false)
 		}
 		s.status.SetText(text)
 	}
@@ -150,7 +150,12 @@ func (s *uiState) selectionChanged() {
 // updateSelectionActions enables the toolbar actions that fit the number
 // of selected items: open and rename need exactly one.
 func (s *uiState) updateSelectionActions(count int) {
-	setButtonEnabled(s.openButton, count == 1)
+	open := false
+	if count == 1 {
+		item := s.singleSelected()
+		open = item != nil && (item.IsDir != 0 || canPreview(item))
+	}
+	setButtonEnabled(s.openButton, open)
 	setButtonEnabled(s.renameBtn, count == 1)
 	setButtonEnabled(s.downloadButton, count > 0)
 	setButtonEnabled(s.copyButton, count > 0)
@@ -193,14 +198,14 @@ func selectionPaths(items []*terabox.Item) []string {
 // checked before it is confirmed.
 func deleteConfirmText(items []*terabox.Item) string {
 	if len(items) == 1 {
-		return fmt.Sprintf("Удалить «%s»?", items[0].Name)
+		return fmt.Sprintf(T("delete.confirm_one"), items[0].Name)
 	}
 	const shown = 5
 	var b strings.Builder
-	fmt.Fprintf(&b, "Удалить объекты (%d)?\n", len(items))
+	fmt.Fprintf(&b, T("delete.confirm_many"), len(items))
 	for i, item := range items {
 		if i == shown {
-			fmt.Fprintf(&b, "\n…и ещё %d", len(items)-shown)
+			fmt.Fprintf(&b, T("delete.and_more"), len(items)-shown)
 			break
 		}
 		fmt.Fprintf(&b, "\n• %s", item.Name)
@@ -224,6 +229,9 @@ func (s *uiState) bindSelectionKeys() {
 			}
 		})
 	c.SetOnTypedKey(func(ev *fyne.KeyEvent) {
+		if s.preview != nil && s.preview.typedKey(ev) {
+			return
+		}
 		if s.drivePage == nil || !s.drivePage.Visible() {
 			return
 		}

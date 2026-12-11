@@ -1,0 +1,6 @@
+[Details]
+Icon = "../../build/icon/icon.png"
+Name = "TeraBox tbc"
+ID = "io.github.zloisupport.tbc"
+Version = "0.3.0"
+Build = 3

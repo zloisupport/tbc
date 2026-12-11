@@ -51,6 +51,21 @@ Or use the build scripts, which take an optional target (`all` by default):
 
 The Windows script embeds the icon and version info, so it needs `goversioninfo` (`go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest`).
 
+### Release builds (Windows and Android)
+
+`build_release.ps1` runs the tests and makes, in `release\`, a zip with `tbc-gui.exe` and a signed Android APK (`android/arm64`). It needs the `fyne` tool (`go install fyne.io/tools/cmd/fyne@latest`), and for Android the SDK and NDK (`ANDROID_HOME`, `ANDROID_NDK_HOME`, found in `%LOCALAPPDATA%\Android\Sdk` by default).
+
+```powershell
+.\build_release.ps1                # Windows zip + Android APK
+.\build_release.ps1 -SkipAndroid   # Windows only
+```
+
+The APK is signed with `%USERPROFILE%\.tbc-signing\tbc-release.jks` (or `$env:TBC_KEYSTORE`); the password comes from `$env:TBC_KEYSTORE_PASS` or `keystore-password.txt` next to the key. Keep this key: an installed app can only be updated by an APK signed with the same key. Version and build number are in `cmd/tbc-gui/FyneApp.toml`.
+
+### GUI languages
+
+The GUI is available in Russian, English and Kyrgyz. The language is asked on the first start and can be changed in **☰ → Settings** (applied after a restart). The texts live in `internal/ui/locales/<code>.json` (keys are semantic identifiers such as `action.upload`; `%s`/`%d` are filled in by the program; `fyne.*` keys translate Fyne's own buttons). A `locales/<code>.json` placed next to `tbc-gui.exe` or next to the settings file replaces the built-in catalog, so a translation can be fixed without rebuilding.
+
 ## 🚀 Usage
 
 ### 🔑 Authentication

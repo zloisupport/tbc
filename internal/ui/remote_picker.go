@@ -102,19 +102,19 @@ func newRemoteDirPicker(
 	p.pathLabel.Truncation = fyne.TextTruncateEllipsis
 
 	upButton := widget.NewButtonWithIcon("", theme.MoveUpIcon(), p.goUp)
-	selectCurrent := widget.NewButtonWithIcon("Выбрать текущую", theme.FolderIcon(), func() {
+	selectCurrent := widget.NewButtonWithIcon(T("picker.choose_current"), theme.FolderIcon(), func() {
 		if p.current != "" {
 			p.choose(p.current)
 		}
 	})
 
-	p.summary = widget.NewLabel("Папка назначения не выбрана")
+	p.summary = widget.NewLabel(T("remote.no_destination"))
 	p.summary.Truncation = fyne.TextTruncateEllipsis
 	p.actionButton = widget.NewButtonWithIcon(action, theme.ConfirmIcon(), p.confirm)
 	p.actionButton.Importance = widget.HighImportance
 	p.actionButton.Disable()
 
-	p.empty = widget.NewLabel("В этой папке нет подпапок")
+	p.empty = widget.NewLabel(T("remote.no_subfolders"))
 	p.empty.Alignment = fyne.TextAlignCenter
 
 	p.list = widget.NewList(
@@ -126,15 +126,15 @@ func newRemoteDirPicker(
 	)
 
 	nav := container.NewBorder(nil, nil, upButton, selectCurrent, p.pathLabel)
-	hint := widget.NewLabelWithStyle("Клик по папке — выбрать, стрелка справа — открыть",
+	hint := widget.NewLabelWithStyle(T("picker.hint"),
 		fyne.TextAlignLeading, fyne.TextStyle{Italic: true})
 	top := container.NewVBox(nav, hint)
 	bottom := container.NewBorder(nil, nil, p.summary, p.actionButton)
 	content := container.NewBorder(top, bottom, nil, nil,
 		container.NewStack(p.list, container.NewCenter(p.empty)))
 
-	p.dialog = dialog.NewCustom(title, "Отмена", content, w)
-	p.dialog.Resize(fyne.NewSize(900, 650))
+	p.dialog = dialog.NewCustom(title, T("common.cancel"), content, w)
+	p.dialog.Resize(fitDialog(p.window, fyne.NewSize(900, 650)))
 	return p
 }
 
@@ -157,7 +157,7 @@ func (p *remoteDirPicker) navigate(dir string) {
 
 	p.current = dir
 	p.pathLabel.SetText(dir)
-	p.summary.SetText("Загрузка списка папок…")
+	p.summary.SetText(T("remote.loading"))
 	p.entries = nil
 	p.list.Refresh()
 	p.empty.Hide()
@@ -170,7 +170,7 @@ func (p *remoteDirPicker) navigate(dir string) {
 			}
 			if err != nil {
 				dialog.ShowError(err, p.window)
-				p.summary.SetText("Не удалось загрузить список папок")
+				p.summary.SetText(T("remote.load_failed"))
 				p.refreshEmpty()
 				return
 			}
@@ -217,12 +217,12 @@ func (p *remoteDirPicker) choose(destination string) {
 
 func (p *remoteDirPicker) updateSummary() {
 	if p.chosen == "" {
-		p.summary.SetText("Папка назначения не выбрана")
+		p.summary.SetText(T("remote.no_destination"))
 		p.actionButton.SetText(p.action)
 		p.actionButton.Disable()
 		return
 	}
-	p.summary.SetText("Куда: " + p.chosen)
+	p.summary.SetText(T("upload.destination") + p.chosen)
 	p.actionButton.SetText(p.action)
 	p.actionButton.Enable()
 }
@@ -237,7 +237,7 @@ func (p *remoteDirPicker) refreshEmpty() {
 
 func (p *remoteDirPicker) confirm() {
 	if p.chosen == "" {
-		dialog.ShowInformation(p.title, "Выберите папку назначения.", p.window)
+		dialog.ShowInformation(p.title, T("remote.need_destination"), p.window)
 		return
 	}
 	destination := p.chosen

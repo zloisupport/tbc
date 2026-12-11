@@ -34,7 +34,7 @@ func (s *uiState) buildFolderStatePane() fyne.CanvasObject {
 	s.stateTitle = widget.NewLabelWithStyle("", fyne.TextAlignCenter, fyne.TextStyle{Bold: true})
 	s.stateDetail = widget.NewLabel("")
 	s.stateDetail.Alignment = fyne.TextAlignCenter
-	s.stateRetry = widget.NewButtonWithIcon("Повторить", theme.ViewRefreshIcon(), func() {
+	s.stateRetry = widget.NewButtonWithIcon(T("folder.retry"), theme.ViewRefreshIcon(), func() {
 		if s.retry != nil {
 			s.retry()
 		}
@@ -109,11 +109,11 @@ func (s *uiState) showFolder(dir string, items []*terabox.Item) {
 	s.updateHistoryButtons()
 	s.clearSelection()
 	if len(items) == 0 {
-		s.setFolderState(folderEmpty, "Папка пуста", "Перетащите сюда файлы или папки с компьютера, чтобы загрузить их")
+		s.setFolderState(folderEmpty, T("folder.empty"), T("folder.empty_hint"))
 	} else {
 		s.setFolderState(folderReady, "", "")
 	}
-	s.status.SetText(fmt.Sprintf("%d объектов", len(items)))
+	s.status.SetText(fmt.Sprintf(T("folder.count"), len(items)))
 }
 
 // showLoadError replaces the list with the error picture; retry is run by
@@ -134,8 +134,8 @@ func (s *uiState) openFolder(target string, after func(old string)) {
 	s.busy = true
 	old := s.client.GetCwd()
 	s.retry = nil
-	s.setFolderState(folderLoading, "Загрузка…", "")
-	s.status.SetText("Загрузка списка…")
+	s.setFolderState(folderLoading, T("folder.loading"), "")
+	s.status.SetText(T("folder.loading_list"))
 	go func() {
 		err := s.client.ChDir(target)
 		dir := s.client.GetCwd()
@@ -146,8 +146,8 @@ func (s *uiState) openFolder(target string, after func(old string)) {
 		fyne.Do(func() {
 			s.busy = false
 			if err != nil {
-				s.recordAction("Открытие папки: "+target, "Ошибка: "+err.Error())
-				s.showLoadError("Не удалось открыть папку", err, func() { s.openFolder(target, after) })
+				s.recordAction(T("folder.opening")+target, T("status.error_prefix")+err.Error())
+				s.showLoadError(T("folder.open_failed"), err, func() { s.openFolder(target, after) })
 				return
 			}
 			if after != nil {

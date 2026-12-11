@@ -246,8 +246,8 @@ func (s *uiState) useSettings(settings *guiSettings) {
 			restored = append(restored, operation{started: t.Time, title: title, fileName: t.Name, status: t.Status})
 		}
 	}
-	add("Скачивание", settings.RecentDownloads)
-	add("Загрузка", settings.RecentUploads)
+	add(T("transfer.download"), settings.RecentDownloads)
+	add(T("transfer.upload"), settings.RecentUploads)
 	sort.SliceStable(restored, func(i, j int) bool { return restored[i].started.Before(restored[j].started) })
 	// Restored entries go before this session's history; shift the indexes
 	// that point into it.
@@ -260,7 +260,7 @@ func (s *uiState) useSettings(settings *guiSettings) {
 
 func (s *uiState) saveSettings() {
 	if err := s.settings.save(); err != nil && s.status != nil {
-		s.status.SetText("Не удалось сохранить настройки: " + err.Error())
+		s.status.SetText(T("settings.save_failed") + err.Error())
 	}
 }
 

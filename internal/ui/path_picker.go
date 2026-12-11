@@ -34,11 +34,11 @@ func (m pathPickerMode) singleFolder() bool {
 func (m pathPickerMode) title() string {
 	switch m {
 	case pickFolders:
-		return "Выбор папок для загрузки"
+		return T("picker.title_upload_folders")
 	case pickDownloadFolder:
-		return "Выбор папки для скачивания"
+		return T("picker.title_download_folder")
 	default:
-		return "Выбор файлов для загрузки"
+		return T("picker.title_upload_files")
 	}
 }
 
@@ -136,17 +136,17 @@ func newPathPicker(w fyne.Window, startDir string, mode pathPickerMode, onPick f
 	}
 
 	p.pathEntry = widget.NewEntry()
-	p.pathEntry.SetPlaceHolder("Путь к папке")
+	p.pathEntry.SetPlaceHolder(T("picker.path"))
 	p.pathEntry.OnSubmitted = func(text string) { p.navigateTo(text, true) }
 
 	upButton := widget.NewButtonWithIcon("", theme.MoveUpIcon(), p.goUp)
 
 	p.summary = widget.NewLabel(p.summaryText())
 	actionIcon := theme.UploadIcon()
-	actionText := "Загрузить"
+	actionText := T("action.upload")
 	if mode == pickDownloadFolder {
 		actionIcon = theme.DownloadIcon()
-		actionText = "Скачать"
+		actionText = T("action.download")
 	}
 	p.actionButton = widget.NewButtonWithIcon(actionText, actionIcon, p.confirm)
 	p.actionButton.Importance = widget.HighImportance
@@ -162,12 +162,12 @@ func newPathPicker(w fyne.Window, startDir string, mode pathPickerMode, onPick f
 
 	var navRight fyne.CanvasObject
 	if mode.folderOnly() {
-		navRight = widget.NewButtonWithIcon("Выбрать текущую", theme.FolderIcon(), p.selectCurrent)
+		navRight = widget.NewButtonWithIcon(T("picker.choose_current"), theme.FolderIcon(), p.selectCurrent)
 	}
 	nav := container.NewBorder(nil, nil, upButton, navRight, p.pathEntry)
 	top := container.NewVBox(nav)
 	if mode.folderOnly() {
-		hint := widget.NewLabelWithStyle("Клик по папке — выбрать, стрелка справа — открыть",
+		hint := widget.NewLabelWithStyle(T("picker.hint"),
 			fyne.TextAlignLeading, fyne.TextStyle{Italic: true})
 		top.Add(hint)
 	}
@@ -175,7 +175,7 @@ func newPathPicker(w fyne.Window, startDir string, mode pathPickerMode, onPick f
 	bottom := container.NewBorder(nil, nil, p.summary, p.actionButton)
 	content := container.NewBorder(top, bottom, nil, nil, p.list)
 
-	p.dialog = dialog.NewCustom(mode.title(), "Отмена", content, w)
+	p.dialog = dialog.NewCustom(mode.title(), T("common.cancel"), content, w)
 	p.dialog.Resize(fyne.NewSize(900, 650))
 
 	if !p.navigateTo(startDir, false) {
@@ -349,26 +349,26 @@ func (p *pathPicker) summaryText() string {
 	switch p.mode {
 	case pickDownloadFolder:
 		if len(p.order) == 0 {
-			return "Папка не выбрана"
+			return T("picker.no_folder")
 		}
-		return "Папка: " + filepath.Base(p.order[0])
+		return T("picker.folder_prefix") + filepath.Base(p.order[0])
 	case pickFolders:
 		switch len(p.order) {
 		case 0:
-			return "Папки не выбраны"
+			return T("picker.no_folders")
 		case 1:
-			return "Выбрана 1 папка"
+			return T("picker.one_folder")
 		default:
-			return fmt.Sprintf("Выбрано папок: %d", len(p.order))
+			return fmt.Sprintf(T("picker.n_folders"), len(p.order))
 		}
 	default:
 		switch len(p.order) {
 		case 0:
-			return "Файлы не выбраны"
+			return T("picker.no_files")
 		case 1:
-			return "Выбран 1 файл"
+			return T("picker.one_file")
 		default:
-			return fmt.Sprintf("Выбрано файлов: %d", len(p.order))
+			return fmt.Sprintf(T("picker.n_files"), len(p.order))
 		}
 	}
 }
@@ -376,9 +376,9 @@ func (p *pathPicker) summaryText() string {
 func (p *pathPicker) updateSummary() {
 	count := len(p.order)
 	p.summary.SetText(p.summaryText())
-	action := "Загрузить"
+	action := T("action.upload")
 	if p.mode == pickDownloadFolder {
-		action = "Скачать"
+		action = T("action.download")
 	}
 	if count == 0 {
 		p.actionButton.SetText(action)
@@ -395,14 +395,14 @@ func (p *pathPicker) updateSummary() {
 
 func (p *pathPicker) confirm() {
 	if len(p.order) == 0 {
-		title := "Загрузка"
-		message := "Выберите хотя бы один файл."
+		title := T("transfer.upload")
+		message := T("picker.need_file")
 		switch p.mode {
 		case pickFolders:
-			message = "Выберите хотя бы одну папку."
+			message = T("picker.need_folder")
 		case pickDownloadFolder:
-			title = "Скачивание"
-			message = "Выберите папку для скачивания."
+			title = T("transfer.download")
+			message = T("picker.need_download_folder")
 		}
 		dialog.ShowInformation(title, message, p.window)
 		return

@@ -42,19 +42,16 @@ func (s *uiState) onDropped(_ fyne.Position, uris []fyne.URI) {
 		return
 	}
 	if s.preparingUpload {
-		dialog.ShowInformation("Загрузка", "Подождите: готовится предыдущая загрузка.", s.window)
+		dialog.ShowInformation(T("transfer.upload"), T("upload.wait_previous"), s.window)
 		return
 	}
 	destination := s.client.GetCwd()
 	what := filepath.Base(paths[0])
 	if len(paths) > 1 {
-		what = fmt.Sprintf("%s и ещё %d", what, len(paths)-1)
+		what = fmt.Sprintf(T("drop.and_more"), what, len(paths)-1)
 	}
-	dialog.ShowConfirm("Загрузка на TeraBox",
-		fmt.Sprintf("Загрузить «%s» в папку %s?", what, destination),
-		func(ok bool) {
-			if ok {
-				s.startUploadTo(paths, destination)
-			}
-		}, s.window)
+	// Dropping is the confirmation: the upload starts at once, and the
+	// list of files can still be adjusted on the transfers page.
+	s.status.SetText(fmt.Sprintf(T("drop.uploading"), what, destination))
+	s.startUploadTo(paths, destination)
 }

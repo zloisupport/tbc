@@ -24,13 +24,13 @@ const (
 func greeting(now time.Time) (fyne.Resource, string) {
 	switch h := now.Hour(); {
 	case h >= 5 && h < 12:
-		return assets.LoginMorning, "Доброе утро!"
+		return assets.LoginMorning, T("splash.morning")
 	case h >= 12 && h < 18:
-		return assets.LoginWater, "Добрый день!"
+		return assets.LoginWater, T("splash.day")
 	case h >= 18 && h < 23:
-		return assets.LoginNight, "Добрый вечер!"
+		return assets.LoginNight, T("splash.evening")
 	default:
-		return assets.LoginNight, "Доброй ночи!"
+		return assets.LoginNight, T("splash.night")
 	}
 }
 
@@ -65,7 +65,7 @@ func newSplashScreen(a fyne.App) *splashScreen {
 	s.title.TextStyle = fyne.TextStyle{Bold: true}
 	s.title.Alignment = fyne.TextAlignCenter
 
-	s.subtitle = widget.NewLabel("Подключение к TeraBox…")
+	s.subtitle = widget.NewLabel(T("connect.progress"))
 	s.subtitle.Alignment = fyne.TextAlignCenter
 
 	s.activity = widget.NewProgressBarInfinite()

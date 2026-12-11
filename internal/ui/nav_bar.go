@@ -14,8 +14,10 @@ import (
 const (
 	// recentFoldersMenuLimit is how many previous folders the ▾ menu lists.
 	recentFoldersMenuLimit = 10
-	rootFolderTitle        = "Мой диск"
 )
+
+// rootFolderTitle() names the root folder in the path bar.
+func rootFolderTitle() string { return T("nav.my_drive") }
 
 // The navigation bar of the drive page, in one row:
 //
@@ -40,7 +42,7 @@ func (s *uiState) buildNavBar() fyne.CanvasObject {
 	s.setBreadcrumb("/")
 
 	s.search = widget.NewEntry()
-	s.search.SetPlaceHolder("Поиск файлов")
+	s.search.SetPlaceHolder(T("search.placeholder"))
 	s.search.OnSubmitted = func(text string) { s.searchFiles(text) }
 	s.search.OnChanged = func(text string) {
 		if strings.TrimSpace(text) == "" && s.searching {
@@ -72,7 +74,7 @@ func navButton(icon fyne.Resource, action func()) *widget.Button {
 // breadcrumbParts splits a TeraBox path into the folders leading to it,
 // each with its full path, starting from the root.
 func breadcrumbParts(dir string) (names, paths []string) {
-	names = []string{rootFolderTitle}
+	names = []string{rootFolderTitle()}
 	paths = []string{"/"}
 	current := "/"
 	for _, part := range strings.Split(strings.Trim(path.Clean("/"+dir), "/"), "/") {
@@ -115,7 +117,7 @@ func (s *uiState) setBreadcrumbText(text string) {
 		return
 	}
 	s.breadcrumb.RemoveAll()
-	home := widget.NewButtonWithIcon(rootFolderTitle, theme.HomeIcon(), s.goHome)
+	home := widget.NewButtonWithIcon(rootFolderTitle(), theme.HomeIcon(), s.goHome)
 	home.Importance = widget.LowImportance
 	s.breadcrumb.Add(home)
 	s.breadcrumb.Add(widget.NewIcon(theme.MenuExpandIcon()))

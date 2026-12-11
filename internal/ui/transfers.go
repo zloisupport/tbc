@@ -54,7 +54,7 @@ func (s *uiState) newTransferList(kind transferKind) *widget.List {
 			label := widget.NewLabel("")
 			activity := widget.NewProgressBarInfinite()
 			progress := widget.NewProgressBar()
-			cancel := widget.NewButton("Отмена", nil)
+			cancel := widget.NewButton(T("common.cancel"), nil)
 			controls := container.NewBorder(nil, nil, nil, cancel, container.NewVBox(activity, progress))
 			return container.NewVBox(label, controls, widget.NewSeparator())
 		},
@@ -78,13 +78,13 @@ func updateTransferRow(row *fyne.Container, task operation, onCancel func()) {
 	progress := bars.Objects[1].(*widget.ProgressBar)
 	cancel := controls.Objects[1].(*widget.Button)
 	cancel.OnTapped = onCancel
-	running := task.status == "Выполняется" || task.status == "Отмена…"
-	waiting := task.status == "Ожидает"
+	running := task.status == T("status.running") || task.status == T("status.cancelling")
+	waiting := task.status == T("status.waiting")
 	switch {
 	case running:
 		controls.Show()
 		bars.Show()
-		if task.cancel != nil && task.status == "Выполняется" {
+		if task.cancel != nil && task.status == T("status.running") {
 			cancel.Show()
 			cancel.Enable()
 		} else {
@@ -121,7 +121,7 @@ func updateTransferRow(row *fyne.Container, task operation, onCancel func()) {
 
 func (s *uiState) buildOperationsPage() fyne.CanvasObject {
 	s.downloadsList = s.newTransferList(transferDownload)
-	s.downloadsEmpty = widget.NewLabel("Скачиваний пока нет")
+	s.downloadsEmpty = widget.NewLabel(T("transfers.no_downloads"))
 	s.downloadsEmpty.Alignment = fyne.TextAlignCenter
 
 	s.uploadsList = s.newTransferList(transferUpload)
@@ -139,7 +139,7 @@ func (s *uiState) buildOperationsPage() fyne.CanvasObject {
 		s.uploadFilesIndex = -1
 		s.refreshUploadFiles()
 	}
-	s.uploadsEmpty = widget.NewLabel("Загрузок пока нет")
+	s.uploadsEmpty = widget.NewLabel(T("transfers.no_uploads"))
 	s.uploadsEmpty.Alignment = fyne.TextAlignCenter
 
 	s.historyList = widget.NewList(
@@ -152,7 +152,7 @@ func (s *uiState) buildOperationsPage() fyne.CanvasObject {
 			}
 		},
 	)
-	s.historyEmpty = widget.NewLabel("История пока пуста")
+	s.historyEmpty = widget.NewLabel(T("history.empty"))
 	s.historyEmpty.Alignment = fyne.TextAlignCenter
 
 	uploadFilesPane := s.buildUploadFilesPane()
@@ -161,8 +161,8 @@ func (s *uiState) buildOperationsPage() fyne.CanvasObject {
 	uploadsSplit.Offset = 0.55
 
 	downloadsContent := container.NewStack(s.downloadsList, container.NewCenter(s.downloadsEmpty))
-	s.downloadsTab = container.NewTabItemWithIcon("Скачивания", theme.DownloadIcon(), downloadsContent)
-	s.uploadsTab = container.NewTabItemWithIcon("Загрузки", theme.UploadIcon(), uploadsSplit)
+	s.downloadsTab = container.NewTabItemWithIcon(T("transfers.tab_downloads"), theme.DownloadIcon(), downloadsContent)
+	s.uploadsTab = container.NewTabItemWithIcon(T("transfers.tab_uploads"), theme.UploadIcon(), uploadsSplit)
 	s.transferTabs = container.NewAppTabs(s.downloadsTab, s.uploadsTab)
 
 	s.historyPage = container.NewStack(s.historyList, container.NewCenter(s.historyEmpty))
@@ -178,10 +178,10 @@ func (s *uiState) buildOperationsPage() fyne.CanvasObject {
 // buildUploadFilesPane creates the per-file list of the selected upload,
 // where files that have not started yet can be excluded.
 func (s *uiState) buildUploadFilesPane() fyne.CanvasObject {
-	s.uploadFilesHeader = widget.NewLabelWithStyle("Файлы загрузки", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	s.uploadFilesHeader = widget.NewLabelWithStyle(T("upload.files_title"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	s.uploadFilesDestLbl = widget.NewLabel("")
 	s.uploadFilesDestLbl.Truncation = fyne.TextTruncateEllipsis
-	s.uploadFilesEmpty = widget.NewLabel("Выберите загрузку в списке выше — здесь появится список файлов")
+	s.uploadFilesEmpty = widget.NewLabel(T("transfers.pick_upload"))
 	s.uploadFilesEmpty.Alignment = fyne.TextAlignCenter
 	s.uploadFilesList = widget.NewList(
 		func() int { return len(s.uploadFiles) },
@@ -204,11 +204,11 @@ func (s *uiState) buildUploadFilesPane() fyne.CanvasObject {
 			right := row.Objects[2].(*fyne.Container)
 			statusLabel := right.Objects[0].(*widget.Label)
 			state := s.uploadFilesSelection
-			checked, status := true, "Ожидает"
+			checked, status := true, T("status.waiting")
 			if state != nil {
 				checked, status = state.snapshot(item.LocalPath)
 				if status == "" {
-					status = "Ожидает"
+					status = T("status.waiting")
 				}
 			}
 			// Detach the handler while the box is redrawn for this row, so a
@@ -222,7 +222,7 @@ func (s *uiState) buildUploadFilesPane() fyne.CanvasObject {
 				}
 				s.refreshUploadFiles()
 			}
-			if status == "Загружается" || status == "Готово" || status == "Ошибка" {
+			if status == T("status.uploading") || status == T("status.done") || status == T("status.error") {
 				include.Disable()
 			} else {
 				include.Enable()
@@ -303,7 +303,7 @@ func (s *uiState) refreshOperationLists() {
 
 	activeDownloads, activeUploads := 0, 0
 	for _, transfer := range s.transfers {
-		if transfer.status != "Выполняется" {
+		if transfer.status != T("status.running") {
 			continue
 		}
 		if transfer.kind == transferUpload {
@@ -313,12 +313,12 @@ func (s *uiState) refreshOperationLists() {
 		}
 	}
 	if s.transferTabs != nil {
-		s.downloadsTab.Text = tabTitle("Скачивания", activeDownloads)
-		s.uploadsTab.Text = tabTitle("Загрузки", activeUploads)
+		s.downloadsTab.Text = tabTitle(T("transfers.tab_downloads"), activeDownloads)
+		s.uploadsTab.Text = tabTitle(T("nav.transfers"), activeUploads)
 		s.transferTabs.Refresh()
 	}
 	if s.downloadsButton != nil {
-		s.downloadsButton.SetText(tabTitle("Загрузки", activeDownloads+activeUploads))
+		s.downloadsButton.SetText(tabTitle(T("nav.transfers"), activeDownloads+activeUploads))
 	}
 }
 
@@ -373,12 +373,12 @@ func (s *uiState) refreshUploadFiles() {
 	if len(plan) == 0 {
 		s.uploadFilesList.Hide()
 		s.uploadFilesEmpty.Show()
-		s.uploadFilesHeader.SetText("Файлы загрузки")
+		s.uploadFilesHeader.SetText(T("upload.files_title"))
 		s.uploadFilesDestLbl.SetText("")
 		return
 	}
 
-	s.uploadFilesDestLbl.SetText("Куда: " + destination)
+	s.uploadFilesDestLbl.SetText(T("upload.destination") + destination)
 	s.uploadFilesEmpty.Hide()
 	s.uploadFilesList.Show()
 	s.updateUploadFilesSummary(plan, destination, selection)
@@ -404,18 +404,18 @@ func (s *uiState) cancelTransfer(id int) {
 		return
 	}
 	task := &s.transfers[idx]
-	if task.cancel == nil || (task.status != "Выполняется" && task.status != "Ожидает") {
+	if task.cancel == nil || (task.status != T("status.running") && task.status != T("status.waiting")) {
 		return
 	}
-	if task.status == "Ожидает" {
+	if task.status == T("status.waiting") {
 		task.cancel()
-		s.history[task.historyIndex].status = "Отменено"
+		s.history[task.historyIndex].status = T("status.cancelled")
 		s.removeDownloadJob(task.id)
 		s.transfers = append(s.transfers[:idx], s.transfers[idx+1:]...)
 		s.refreshOperationLists()
 		return
 	}
-	task.status = "Отмена…"
+	task.status = T("status.cancelling")
 	task.cancel()
 	s.history[task.historyIndex].status = task.status
 	s.refreshOperationLists()
